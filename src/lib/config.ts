@@ -1,5 +1,5 @@
 const DEFAULT_STAGING_PLATFORM_API_URL = 'http://localhost:3000'
-const DEFAULT_STAGING_ENGINE_WS_URL = 'ws://localhost:4000/ws'
+const DEFAULT_STAGING_ENGINE_WS_URL = 'ws://localhost:3001/ws'
 const DEVICE_ID_STORAGE_KEY = 'fpixel-device-id-v1'
 
 export type PlatformOs = 'windows' | 'macos' | 'linux'

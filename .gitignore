@@ -3,6 +3,7 @@ dist
 src-tauri/target
 .env
 .env.local
+.env.staging
 .env.*.local
 .DS_Store
 *.log
