@@ -1,5 +1,8 @@
 const DEFAULT_STAGING_PLATFORM_API_URL = 'http://localhost:3000'
 const DEFAULT_STAGING_ENGINE_WS_URL = 'ws://localhost:4000/ws'
+const DEVICE_ID_STORAGE_KEY = 'fpixel-device-id-v1'
+
+export type PlatformOs = 'windows' | 'macos' | 'linux'
 
 /**
  * Blocks accidental targeting of live production fpixel.nl endpoints prior to Sprint 10 cutover.
@@ -39,92 +42,168 @@ export const appConfig = {
   ),
 }
 
-export type StubResult<T> = {
-  mode: 'stub'
-  target: string
-  data: T
+export function detectPlatformOs(): PlatformOs {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : ''
+  if (ua.includes('win')) return 'windows'
+  if (ua.includes('mac')) return 'macos'
+  return 'linux'
 }
 
-function stubResponse<T>(target: string, data: T): Promise<StubResult<T>> {
-  return Promise.resolve({ mode: 'stub', target, data })
+export function getOrCreateDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY)
+    if (existing) return existing
+    const created =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `fpixel-desktop-${Date.now()}`
+    localStorage.setItem(DEVICE_ID_STORAGE_KEY, created)
+    return created
+  } catch {
+    return 'fpixel-desktop-client'
+  }
 }
 
-/**
- * Card 4.2 API-client stubs voor fpixel-platform-core (staging REST API).
- * Worden in Card 4.2 vervangen door echte fetch-calls met JWT refresh-flow.
- */
+export class PlatformApiError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: number,
+    public readonly code: string,
+    public readonly retryAfterSeconds?: number,
+  ) {
+    super(message)
+    this.name = 'PlatformApiError'
+  }
+}
+
+export type LoginApiResponse = {
+  account: {
+    fpixel_uuid: string
+    username: string
+    email: string
+    created_at?: string
+    updated_at?: string
+    rank?: string
+    coins?: number
+  }
+  session: {
+    token_id: string
+    fpixel_uuid: string
+    token_type: 'Bearer'
+    access_token: string
+    scopes: string[]
+    device_id: string
+    os: PlatformOs
+    issued_at: string
+    expires_at: string
+  }
+  refresh_token: string
+}
+
+export type ProfileSummaryResponse = {
+  fpixel_uuid?: string
+  username?: string
+  rank?: string
+  rank_id?: string
+  coins?: number
+}
+
+async function requestPlatformJson<T>(path: string, init: RequestInit): Promise<T> {
+  const url = `${appConfig.platformApiUrl.replace(/\/+$/, '')}${path}`
+  let response: Response
+  try {
+    response = await fetch(url, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init.headers || {}),
+      },
+    })
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new PlatformApiError(
+        `Cannot reach staging server (${appConfig.platformApiUrl}). Check your connection or staging status.`,
+        0,
+        'NETWORK_UNREACHABLE',
+      )
+    }
+    throw err
+  }
+
+  let payload: Record<string, unknown> = {}
+  try {
+    payload = (await response.json()) as Record<string, unknown>
+  } catch {
+    payload = {}
+  }
+
+  if (!response.ok) {
+    const code = typeof payload.error === 'string' ? payload.error : `HTTP_${response.status}`
+    const serverMsg = typeof payload.message === 'string' ? payload.message : response.statusText
+    const details =
+      payload.details && typeof payload.details === 'object'
+        ? (payload.details as Record<string, unknown>)
+        : undefined
+    const retryAfter =
+      typeof details?.retry_after_seconds === 'number' ? details.retry_after_seconds : undefined
+
+    if (response.status === 401 || code === 'INVALID_CREDENTIALS') {
+      throw new PlatformApiError('Invalid username/email or password.', response.status, code)
+    }
+    if (response.status === 429 || code === 'RATE_LIMITED') {
+      const waitNote = retryAfter ? ` Try again in ${retryAfter}s.` : ' Please try again later.'
+      throw new PlatformApiError(`Too many login attempts.${waitNote}`, 429, 'RATE_LIMITED', retryAfter)
+    }
+    if (response.status === 400) {
+      throw new PlatformApiError(serverMsg || 'Invalid request.', 400, code)
+    }
+    throw new PlatformApiError(serverMsg || `Staging API error (${response.status}).`, response.status, code)
+  }
+
+  return payload as T
+}
+
 export const platformApi = {
   baseUrl: appConfig.platformApiUrl,
 
-  login(_emailOrUsername: string, _password: string) {
-    return stubResponse(`${appConfig.platformApiUrl}/auth/login`, {
-      authenticated: false,
-      message: 'Stubbed in Card 4.1 — wired in Card 4.2',
+  login(identifier: string, password: string): Promise<LoginApiResponse> {
+    return requestPlatformJson<LoginApiResponse>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        identifier: identifier.trim(),
+        password,
+        device_id: getOrCreateDeviceId(),
+        os: detectPlatformOs(),
+      }),
     })
   },
 
-  register(_username: string, _email: string, _password: string) {
-    return stubResponse(`${appConfig.platformApiUrl}/auth/register`, {
-      registered: false,
-      message: 'Stubbed in Card 4.1 — wired in Card 4.2',
-    })
+  async getOptionalProfile(accessToken: string): Promise<ProfileSummaryResponse | null> {
+    try {
+      return await requestPlatformJson<ProfileSummaryResponse>('/me/profile', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      })
+    } catch {
+      return null
+    }
   },
 
-  refresh(_refreshToken: string) {
-    return stubResponse(`${appConfig.platformApiUrl}/auth/refresh`, {
-      refreshed: false,
-    })
-  },
-
-  getPreferences(_accessToken: string) {
-    return stubResponse(`${appConfig.platformApiUrl}/me/preferences`, {
-      preferences: null,
-    })
-  },
-
-  putPreferences(_accessToken: string, _payload: unknown) {
-    return stubResponse(`${appConfig.platformApiUrl}/me/preferences`, {
-      saved: false,
-    })
-  },
-
-  uploadSkin(_accessToken: string, _model: 'classic' | 'slim', _skinDataUrl: string, _capeDataUrl?: string) {
-    return stubResponse(`${appConfig.platformApiUrl}/me/skin`, {
-      skinUrl: null as string | null,
-      capeUrl: null as string | null,
-    })
-  },
-
-  listWorlds(_accessToken: string) {
-    return stubResponse(`${appConfig.platformApiUrl}/worlds`, {
-      worlds: [] as unknown[],
+  refresh(refreshToken: string) {
+    return requestPlatformJson<{ session: LoginApiResponse['session']; refresh_token: string }>('/auth/refresh', {
+      method: 'POST',
+      body: JSON.stringify({
+        refresh_token: refreshToken,
+        device_id: getOrCreateDeviceId(),
+        os: detectPlatformOs(),
+      }),
     })
   },
 }
 
-/**
- * Card 4.2 WebSocket-client stub voor fpixel-server-engine (staging WS gateway).
- */
 export const engineClient = {
   wsUrl: appConfig.engineWsUrl,
   connected: false,
-
-  connect(_accessToken: string) {
-    return stubResponse(appConfig.engineWsUrl, {
-      connected: false,
-      message: 'Stubbed in Card 4.1 — wired in Card 4.2',
-    })
-  },
-
-  disconnect() {
-    this.connected = false
-  },
-
-  sendAction(action: string, payload?: Record<string, unknown>) {
-    return stubResponse(appConfig.engineWsUrl, {
-      accepted: false,
-      action,
-      payload: payload ?? {},
-    })
-  },
 }

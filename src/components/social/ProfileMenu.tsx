@@ -1,21 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
-import { presenceOptions } from '../../lib/data'
+import { fmt, presenceOptions } from '../../lib/data'
 import { button, field, panel, primary } from '../../lib/styles'
-import type { Notify } from '../../lib/types'
+import type { AuthProfile, Notify } from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
 import { Modal } from '../ui/Modal'
 
 export function ProfileMenu({
+  user,
   profile,
   setProfile,
-  signedOut,
-  setSignedOut,
+  onLogout,
   notify,
 }: {
+  user: AuthProfile
   profile: boolean
   setProfile: (open: boolean) => void
-  signedOut: boolean
-  setSignedOut: (signedOut: boolean) => void
+  onLogout: () => void
   notify: Notify
 }) {
   const [profileDialog, setProfileDialog] = useState('')
@@ -56,7 +56,7 @@ export function ProfileMenu({
       <div className="relative">
         <button
           ref={profileButton}
-          aria-label={signedOut ? 'Open guest Profile Menu' : 'Open Jay_V0 Profile Menu'}
+          aria-label={`Open ${user.username} Profile Menu`}
           aria-expanded={profile}
           aria-controls={profile ? 'profile-menu' : undefined}
           onClick={() => setProfile(!profile)}
@@ -66,22 +66,14 @@ export function ProfileMenu({
             <Avatar size={32} />
             <span
               className={`absolute -right-0.5 -bottom-0.5 size-2.5 border border-void ${
-                signedOut
-                  ? 'bg-muted'
-                  : presence === 'Online'
-                    ? 'bg-online'
-                    : presence === 'Away'
-                      ? 'bg-gold'
-                      : 'bg-[#ff9393]'
+                presence === 'Online' ? 'bg-online' : presence === 'Away' ? 'bg-gold' : 'bg-[#ff9393]'
               }`}
             />
           </span>
-          <span className="hidden text-xs font-bold md:block">{signedOut ? 'Guest' : 'Jay_V0'}</span>
-          {!signedOut && (
-            <span className="hidden border border-[#72532b] bg-[#322719] px-1 font-mono text-xs font-bold text-gold md:block">
-              OWNER
-            </span>
-          )}
+          <span className="hidden max-w-[68px] truncate text-xs font-bold md:block">{user.username}</span>
+          <span className="hidden border border-[#72532b] bg-[#322719] px-1 font-mono text-xs font-bold text-gold md:block">
+            {user.rank}
+          </span>
         </button>
 
         {profile && (
@@ -93,68 +85,58 @@ export function ProfileMenu({
             className={`${panel} absolute top-full right-0 z-30 grid w-[min(260px,88vw)] gap-1.5 p-2.5 shadow-xl md:top-auto md:right-auto md:bottom-0 md:left-[calc(100%+10px)]`}
           >
             <div className="mb-1 border-b border-edge pb-2">
-              <strong>Profile Menu</strong>
-              <div className="text-sm text-muted">{signedOut ? 'Guest session' : 'Jay_V0 · 9,730 Coins'}</div>
+              <strong className="flex items-center justify-between gap-2">
+                <span className="truncate">{user.username}</span>
+                <span className="border border-[#72532b] bg-[#322719] px-1 font-mono text-xs text-gold">
+                  {user.rank}
+                </span>
+              </strong>
+              <div className="text-sm text-muted">
+                {fmt(user.coins)} Coins{user.isOfflinePreview ? ' · Offline DEV' : ''}
+              </div>
             </div>
-            {signedOut ? (
-              <button
-                className={primary}
-                onClick={() => {
-                  setSignedOut(false)
-                  setPresence('Online')
-                  setProfile(false)
-                  profileButton.current?.focus()
-                  notify('Jay_V0 preview profile restored')
+            <button
+              className={`${button} justify-start!`}
+              onClick={() => {
+                setProfile(false)
+                setProfileDialog('Account Info')
+              }}
+            >
+              Account Info
+            </button>
+            <label className="grid gap-1 text-sm">
+              Status
+              <select
+                className={field}
+                value={presence}
+                onChange={(e) => {
+                  setPresence(e.target.value)
+                  notify(`Status set to ${e.target.value}`)
                 }}
               >
-                Return as Jay_V0
-              </button>
-            ) : (
-              <>
-                <button
-                  className={`${button} justify-start!`}
-                  onClick={() => {
-                    setProfile(false)
-                    setProfileDialog('Account Info')
-                  }}
-                >
-                  Account Info
-                </button>
-                <label className="grid gap-1 text-sm">
-                  Status
-                  <select
-                    className={field}
-                    value={presence}
-                    onChange={(e) => {
-                      setPresence(e.target.value)
-                      notify(`Status set to ${e.target.value}`)
-                    }}
-                  >
-                    {presenceOptions.map((v) => (
-                      <option key={v}>{v}</option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  className={`${button} justify-start!`}
-                  onClick={() => {
-                    setProfile(false)
-                    setProfileDialog('Profile Settings')
-                  }}
-                >
-                  Profile Settings
-                </button>
-                <button
-                  className={`${button} justify-start! border-[#925259]! bg-[#3c2229] text-[#ffb5b8] hover:text-[#ffe7e7]`}
-                  onClick={() => {
-                    setProfile(false)
-                    setProfileDialog('Log Out')
-                  }}
-                >
-                  Log Out
-                </button>
-              </>
-            )}
+                {presenceOptions.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </label>
+            <button
+              className={`${button} justify-start!`}
+              onClick={() => {
+                setProfile(false)
+                setProfileDialog('Profile Settings')
+              }}
+            >
+              Profile Settings
+            </button>
+            <button
+              className={`${button} justify-start! border-[#925259]! bg-[#3c2229] text-[#ffb5b8] hover:text-[#ffe7e7]`}
+              onClick={() => {
+                setProfile(false)
+                setProfileDialog('Log Out')
+              }}
+            >
+              Log Out
+            </button>
           </div>
         )}
       </div>
@@ -168,16 +150,35 @@ export function ProfileMenu({
           }}
         >
           {profileDialog === 'Account Info' ? (
-            <div className="recess bg-slot p-3">
-              <div className="mb-2 flex items-center gap-2">
+            <div className="recess grid gap-2 bg-slot p-3 text-sm">
+              <div className="flex items-center gap-2">
                 <Avatar />
-                <strong>Jay_V0</strong>
-                <span className="text-gold">OWNER</span>
+                <strong className="text-base">{user.username}</strong>
+                <span className="border border-[#72532b] bg-[#322719] px-1.5 py-0.5 font-mono text-xs font-bold text-gold">
+                  {user.rank}
+                </span>
               </div>
-              <p>
-                9,730 Coins · {presence}
-              </p>
-              <p className="mt-1 text-sm text-muted">This is a local preview profile.</p>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-edge pt-2">
+                <dt className="text-muted">Coins</dt>
+                <dd className="font-mono text-gold">{fmt(user.coins)}</dd>
+                <dt className="text-muted">Status</dt>
+                <dd>{presence}</dd>
+                {user.email && (
+                  <>
+                    <dt className="text-muted">Email</dt>
+                    <dd className="truncate">{user.email}</dd>
+                  </>
+                )}
+                <dt className="text-muted">FPixel UUID</dt>
+                <dd className="truncate font-mono text-xs text-ice" title={user.fpixel_uuid}>
+                  {user.fpixel_uuid}
+                </dd>
+              </dl>
+              {user.isOfflinePreview && (
+                <p className="border border-[#5a492c] bg-[#322819] px-2 py-1 text-xs text-[#f4ce92]">
+                  Offline DEV preview active (not connected to staging platform-core).
+                </p>
+              )}
             </div>
           ) : profileDialog === 'Profile Settings' ? (
             <div className="grid gap-2">
@@ -205,19 +206,29 @@ export function ProfileMenu({
           ) : (
             <>
               <p className="mb-3 text-sm text-muted">
-                Switch this prototype to its guest profile. No real account will be signed out.
+                Sign out <strong className="text-white">{user.username}</strong> and return to the FPixel v3 login
+                screen?
               </p>
-              <button
-                className={`${button} w-full border-[#a24e55]! bg-[#47242b] text-[#ffb5b8]`}
-                onClick={() => {
-                  setSignedOut(true)
-                  setProfileDialog('')
-                  profileButton.current?.focus()
-                  if (notifications) notify('Switched to the guest preview profile')
-                }}
-              >
-                Log Out of Preview
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  className={button}
+                  onClick={() => {
+                    setProfileDialog('')
+                    profileButton.current?.focus()
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  className={`${button} border-[#a24e55]! bg-[#47242b] text-[#ffb5b8]`}
+                  onClick={() => {
+                    setProfileDialog('')
+                    onLogout()
+                  }}
+                >
+                  Log Out
+                </button>
+              </div>
             </>
           )}
         </Modal>

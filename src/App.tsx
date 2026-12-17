@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { GameOverlay } from './components/ingame/GameOverlay'
-import { OverlayInventory } from './components/ingame/OverlayInventory'
-import { TitleScreen } from './components/ingame/TitleScreen'
+import { LoginScreen } from './components/auth/LoginScreen'
 import { Controls } from './components/launcher/Controls'
 import { Home } from './components/launcher/Home'
 import { MapMaker } from './components/launcher/MapMaker'
@@ -14,30 +12,28 @@ import { Icon } from './components/ui/Icon'
 import { Modal } from './components/ui/Modal'
 import { Online } from './components/ui/Online'
 import { SceneArt } from './components/ui/SceneArt'
+import { clearStoredSession, createDevOfflineSession, loadStoredSession } from './lib/auth'
 import {
   descriptions,
+  fmt,
   games,
   initialWorlds,
   keyboardDefaults,
   launcherTabs,
-  makeInventory,
   offlineFriends,
   onlineFriends,
-  overlayTabs,
   playModes,
 } from './lib/data'
 import { button } from './lib/styles'
-import type { Look, Notify, PlayMode, Recent, StagedArena } from './lib/types'
+import type { AuthSession, Look, Notify, PlayMode, Recent, StagedArena } from './lib/types'
 
 export default function App() {
-  const [mode, setMode] = useState<'launcher' | 'overlays'>('launcher')
+  const [session, setSession] = useState<AuthSession | null>(() => loadStoredSession())
   const [page, setPage] = useState(0)
-  const [overlay, setOverlay] = useState(0)
   const [toast, setToast] = useState('')
   const [worlds, setWorlds] = useState(initialWorlds)
   const [stagedArena, setStagedArena] = useState<StagedArena | null>(null)
-  const [inventory, setInventory] = useState(makeInventory)
-  const [look, setLook] = useState<Look>({ preset: 0, slim: false, skin: '', cape: '' })
+  const [, setLook] = useState<Look>({ preset: 0, slim: false, skin: '', cape: '' })
   const [binds, setBinds] = useState(keyboardDefaults)
   const [device, setDevice] = useState('Keyboard & Mouse')
   const [friends, setFriends] = useState(false)
@@ -51,7 +47,6 @@ export default function App() {
   })
   const [invited, setInvited] = useState<string[]>([])
   const [profile, setProfile] = useState(false)
-  const [signedOut, setSignedOut] = useState(false)
   const [choice, setChoice] = useState<PlayMode | null>(null)
   const [recent, setRecent] = useState<Recent[]>(() => {
     const t = Date.now()
@@ -63,7 +58,6 @@ export default function App() {
   })
 
   const launcherPanel = useRef<HTMLDivElement>(null)
-  const overlayPanel = useRef<HTMLDivElement>(null)
   const timer = useRef<number | undefined>(undefined)
 
   const notify: Notify = (message) => {
@@ -75,9 +69,8 @@ export default function App() {
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
   useEffect(() => {
-    const targetPanel = mode === 'launcher' ? launcherPanel.current : overlayPanel.current
-    if (targetPanel) targetPanel.scrollTop = 0
-  }, [mode, page, overlay])
+    if (launcherPanel.current) launcherPanel.current.scrollTop = 0
+  }, [page])
 
   useEffect(() => {
     try {
@@ -88,6 +81,7 @@ export default function App() {
   }, [added])
 
   useEffect(() => {
+    if (!session) return
     function shortcut(e: KeyboardEvent) {
       if (
         e.repeat ||
@@ -107,17 +101,39 @@ export default function App() {
       if (e.code === binds[11][1]) {
         e.preventDefault()
         setFriends(true)
-      } else if (mode === 'overlays' && e.code === binds[9][1]) {
-        e.preventDefault()
-        setOverlay(1)
-      } else if (mode === 'overlays' && overlay !== 3 && e.code === binds[10][1]) {
-        e.preventDefault()
-        setOverlay(3)
       }
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [binds, mode, overlay, profile])
+  }, [binds, profile, session])
+
+  function handleLogout() {
+    clearStoredSession()
+    setSession(null)
+    setProfile(false)
+    setFriends(false)
+    setChoice(null)
+  }
+
+  if (!session) {
+    return (
+      <LoginScreen
+        onAuthenticated={(nextSession) => {
+          setSession(nextSession)
+          setPage(0)
+          notify(`Signed in as ${nextSession.profile.username}`)
+        }}
+        onOfflinePreview={() => {
+          const preview = createDevOfflineSession()
+          setSession(preview)
+          setPage(0)
+          notify('Loaded offline DEV preview')
+        }}
+      />
+    )
+  }
+
+  const user = session.profile
 
   function play(entry: Recent) {
     setRecent((p) =>
@@ -128,7 +144,7 @@ export default function App() {
     )
     setChoice(null)
     setFriends(false)
-    notify(`${entry.mode === 'Minigames' ? 'Joined' : 'Resumed'} ${entry.name} · simulated`)
+    notify(`${entry.mode === 'Minigames' ? 'Joined' : 'Resumed'} ${entry.name} · staging`)
   }
 
   function addFriend(name: string) {
@@ -137,7 +153,7 @@ export default function App() {
       return
     }
     if (
-      ['Jay_V0', ...offlineFriends, ...added, ...onlineFriends.map((f) => f.name)].some(
+      [user.username, ...offlineFriends, ...added, ...onlineFriends.map((f) => f.name)].some(
         (n) => n.toLowerCase() === name.toLowerCase(),
       )
     ) {
@@ -146,17 +162,6 @@ export default function App() {
     }
     setAdded((p) => [...p, name])
     notify(`${name} added to your local friends list`)
-  }
-
-  function navigate(target: string) {
-    if (target === 'Party') setFriends(true)
-    else if (target === 'Inventory' || target === 'Storage') {
-      setMode('overlays')
-      setOverlay(target === 'Storage' ? 2 : 1)
-    } else {
-      setMode('launcher')
-      setPage(target === 'Cloud Worlds' ? 2 : target === 'Settings' ? 3 : 0)
-    }
   }
 
   const playChoices =
@@ -185,7 +190,7 @@ export default function App() {
 
   return (
     <div className="flex h-screen max-h-dvh flex-col overflow-hidden">
-      <header className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-edge bg-[#19191e] px-2.5 py-1.5 sm:px-4 lg:grid lg:grid-cols-[1fr_auto_1fr]">
+      <header className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-edge bg-[#19191e] px-2.5 py-1.5 sm:px-4">
         <div className="flex items-center gap-2.5">
           <div className="bevel grid size-9 place-items-center bg-[#153449] text-ice">
             <Icon name="cube" size={22} />
@@ -195,137 +200,80 @@ export default function App() {
           </span>
         </div>
 
-        <div aria-label="Preview mode" role="group" className="recess order-last flex w-full gap-1 bg-void p-1 sm:order-0 sm:w-auto">
-          <button
-            aria-pressed={mode === 'launcher'}
-            onClick={() => setMode('launcher')}
-            className={`flex min-h-11 flex-1 items-center justify-center gap-2 border px-2.5 text-sm font-bold sm:flex-none sm:px-4 ${
-              mode === 'launcher' ? 'border-[#3d718a] bg-[#183346] text-ice' : 'border-transparent text-muted hover:text-white'
-            }`}
-          >
-            <Icon name="monitor" size={16} /> <span className="hidden font-mono text-xs md:inline">01</span> Desktop Launcher
-          </button>
-          <button
-            aria-pressed={mode === 'overlays'}
-            onClick={() => {
-              setProfile(false)
-              setMode('overlays')
-            }}
-            className={`flex min-h-11 flex-1 items-center justify-center gap-2 border px-2.5 text-sm font-bold sm:flex-none sm:px-4 ${
-              mode === 'overlays' ? 'border-[#3d718a] bg-[#183346] text-ice' : 'border-transparent text-muted hover:text-white'
-            }`}
-          >
-            <Icon name="grid" size={16} /> <span className="hidden font-mono text-xs md:inline">02</span> In-Game Screens &amp; HUD
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5 justify-self-end sm:gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <span className="hidden sm:inline-flex">
+            <Online />
+          </span>
           <button className={button} onClick={() => setFriends(true)} aria-label="Open Friends List">
             <Icon name="people" size={16} className="text-ice" />
             <span className="hidden xl:inline">Friends</span>
             <span className="font-mono text-xs text-online">{onlineFriends.length}</span>
           </button>
           <div className="flex items-center gap-1.5 border border-[#50402d] bg-[#2c2319] px-1.5 py-1.5 font-mono text-sm font-semibold text-gold sm:px-2.5">
-            <Icon name="coin" size={16} /> 9,730
+            <Icon name="coin" size={16} /> {fmt(user.coins)}
           </div>
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        {mode === 'launcher' && (
-          <aside className="z-10 flex shrink-0 items-center justify-between gap-1 border-b border-edge bg-[#19191e] px-2 py-1 md:w-[76px] md:flex-col md:border-r md:border-b-0 md:py-2">
-            <nav aria-label="Launcher navigation" className="flex min-w-0 max-md:overflow-x-auto md:w-full md:flex-col md:gap-1">
-              {launcherTabs.map((l, i) => (
-                <button
-                  key={l.name}
-                  aria-current={page === i ? 'page' : undefined}
-                  aria-label={l.label}
-                  title={l.name}
-                  onClick={() => {
-                    setPage(i)
-                    setProfile(false)
-                  }}
-                  className={`group relative flex min-h-11 min-w-11 flex-col items-center justify-center gap-1 border text-center font-mono text-xs leading-none md:min-h-13 ${
-                    page === i
-                      ? 'border-[#38627a] bg-[#1b3344] text-ice before:absolute before:inset-y-2 before:-left-px before:w-0.5 before:bg-ice'
-                      : 'border-transparent text-muted hover:border-edge hover:bg-panel hover:text-white'
-                  }`}
-                >
-                  <Icon name={l.icon} size={19} />
-                  <span className="hidden md:inline">{l.label}</span>
-                </button>
-              ))}
-            </nav>
-            <ProfileMenu
-              profile={profile}
-              setProfile={setProfile}
-              signedOut={signedOut}
-              setSignedOut={setSignedOut}
-              notify={notify}
-            />
-          </aside>
-        )}
-
-        <main className={`relative isolate min-h-0 min-w-0 flex-1 overflow-hidden ${mode === 'overlays' ? 'bg-[#171c24]' : ''}`}>
-          {mode === 'overlays' && (
-            <>
-              <img
-                alt=""
-                src="/fpixel/portal.webp"
-                onError={(e) => {
-                  e.currentTarget.hidden = true
+        <aside className="z-10 flex shrink-0 items-center justify-between gap-1 border-b border-edge bg-[#19191e] px-2 py-1 md:w-[76px] md:flex-col md:border-r md:border-b-0 md:py-2">
+          <nav aria-label="Launcher navigation" className="flex min-w-0 max-md:overflow-x-auto md:w-full md:flex-col md:gap-1">
+            {launcherTabs.map((l, i) => (
+              <button
+                key={l.name}
+                aria-current={page === i ? 'page' : undefined}
+                aria-label={l.label}
+                title={l.name}
+                onClick={() => {
+                  setPage(i)
+                  setProfile(false)
                 }}
-                className="absolute inset-0 -z-20 h-full w-full object-cover object-center"
-              />
-              <div className="absolute inset-0 -z-10 bg-[#0b121ad9]" />
-            </>
-          )}
+                className={`group relative flex min-h-11 min-w-11 flex-col items-center justify-center gap-1 border text-center font-mono text-xs leading-none md:min-h-13 ${
+                  page === i
+                    ? 'border-[#38627a] bg-[#1b3344] text-ice before:absolute before:inset-y-2 before:-left-px before:w-0.5 before:bg-ice'
+                    : 'border-transparent text-muted hover:border-edge hover:bg-panel hover:text-white'
+                }`}
+              >
+                <Icon name={l.icon} size={19} />
+                <span className="hidden md:inline">{l.label}</span>
+              </button>
+            ))}
+          </nav>
+          <ProfileMenu
+            user={user}
+            profile={profile}
+            setProfile={setProfile}
+            onLogout={handleLogout}
+            notify={notify}
+          />
+        </aside>
+
+        <main className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
           <div className="mx-auto flex h-full max-w-[1600px] flex-col px-3 pt-2.5 pb-2 sm:px-5 lg:px-7">
             <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-1.5">
               <div>
                 <div className="flex items-center gap-1.5 font-mono text-xs font-semibold tracking-[.11em] text-muted">
-                  <span className="text-ice">{mode === 'launcher' ? 'LAUNCHER' : 'JAVA + BEDROCK'}</span>
+                  <span className="text-ice">LAUNCHER</span>
                   <Icon name="right" size={11} />
-                  <span>{mode === 'launcher' ? launcherTabs[page].label.toUpperCase() : 'GUI PREVIEW'}</span>
+                  <span>{launcherTabs[page].label.toUpperCase()}</span>
                 </div>
                 <h1 className="text-[25px] leading-tight font-bold tracking-[-.035em] sm:text-[31px]">
-                  {mode === 'launcher'
-                    ? page === 0
-                      ? signedOut
-                        ? 'Welcome, Guest'
-                        : 'Welcome back, Jay_V0'
-                      : launcherTabs[page].name
-                    : 'In-Game Screens & HUD'}
+                  {page === 0 ? `Welcome back, ${user.username}` : launcherTabs[page].name}
                 </h1>
-                {mode === 'launcher' && <p className="text-sm text-muted">{descriptions[page]}</p>}
+                <p className="text-sm text-muted">{descriptions[page]}</p>
               </div>
-              <span className="hidden sm:inline-flex">
-                <Online />
-              </span>
+              {user.isOfflinePreview && (
+                <span className="border border-[#72532b] bg-[#322719] px-2.5 py-1 font-mono text-xs font-bold text-gold">
+                  OFFLINE DEV PREVIEW
+                </span>
+              )}
             </div>
-
-            {mode === 'overlays' && (
-              <nav aria-label="Overlay preview navigation" className="mb-2 flex shrink-0 flex-wrap gap-1.5">
-                {overlayTabs.map((o, i) => (
-                  <button
-                    aria-current={overlay === i ? 'page' : undefined}
-                    key={o.name}
-                    className={`${button} px-2! ${overlay === i ? 'border-ice! bg-[#183346] text-ice' : ''}`}
-                    onClick={() => setOverlay(i)}
-                  >
-                    <Icon name={o.icon} size={15} />
-                    {o.name}
-                  </button>
-                ))}
-              </nav>
-            )}
 
             <div
               ref={launcherPanel}
               className={`min-h-0 flex-1 overscroll-contain ${
                 page === 5 ? 'overflow-hidden' : 'overflow-x-hidden overflow-y-auto'
               }`}
-              hidden={mode !== 'launcher'}
             >
               <div hidden={page !== 0}>
                 <Home
@@ -354,36 +302,9 @@ export default function App() {
               </div>
             </div>
 
-            <div
-              ref={overlayPanel}
-              hidden={mode !== 'overlays'}
-              className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
-            >
-              <div hidden={overlay !== 0} className="h-full">
-                <TitleScreen
-                  look={look}
-                  openFriends={() => setFriends(true)}
-                  choose={setChoice}
-                  options={() => navigate('Settings')}
-                />
-              </div>
-              {mode === 'overlays' && (overlay === 1 || overlay === 2) && (
-                <OverlayInventory
-                  key={overlay}
-                  storage={overlay === 2}
-                  inv={inventory}
-                  setInv={setInventory}
-                  notify={notify}
-                />
-              )}
-              {mode === 'overlays' && overlay === 3 && (
-                <GameOverlay navigate={navigate} play={play} radial={binds[10][1]} />
-              )}
-            </div>
-
             <footer className="mt-1.5 hidden shrink-0 flex-wrap justify-between gap-1 border-t border-[#303039] pt-1.5 font-mono text-xs text-muted sm:flex">
-              <span>FPIXEL v3 / DEFAULT DARK MODE</span>
-              <span>STAGING PROTOTYPE • LOCAL PREVIEW</span>
+              <span>FPIXEL v3 / DESKTOP LAUNCHER</span>
+              <span>TAURI SHELL • {user.isOfflinePreview ? 'OFFLINE DEV PREVIEW' : 'STAGING'}</span>
             </footer>
           </div>
         </main>
@@ -407,7 +328,7 @@ export default function App() {
       {choice && (
         <Modal title={`Play ${choice}`} close={() => setChoice(null)}>
           <p className="mb-2 text-sm text-muted">
-            {playModes.find((m) => m.name === choice)?.detail} · Local preview
+            {playModes.find((m) => m.name === choice)?.detail} · Staging
           </p>
           <div className="grid gap-1.5">
             {playChoices.map((v) => (
@@ -428,7 +349,7 @@ export default function App() {
               className={`${button} mt-3 w-full`}
               onClick={() => {
                 setChoice(null)
-                navigate('Cloud Worlds')
+                setPage(2)
               }}
             >
               Manage Realms

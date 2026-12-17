@@ -119,3 +119,20 @@ export type PackageEntry = {
   size: string
   dependencies: string[]
 }
+
+export type AuthProfile = {
+  fpixel_uuid: string
+  username: string
+  email: string
+  rank: string
+  coins: number
+  isOfflinePreview?: boolean
+}
+
+export type AuthSession = {
+  profile: AuthProfile
+  accessToken: string
+  refreshToken: string
+  expiresAt: string
+}
+
