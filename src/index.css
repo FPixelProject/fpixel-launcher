@@ -1,0 +1,102 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Space Grotesk', sans-serif;
+  --font-mono: 'IBM Plex Mono', monospace;
+  --color-void: #121215;
+  --color-panel: #232328;
+  --color-slot: #1b1b20;
+  --color-edge: #3e3e46;
+  --color-shadow: #141418;
+  --color-ice: #38bdf8;
+  --color-gold: #f59e0b;
+  --color-muted: #a8a8b5;
+  --color-online: #66eab0;
+}
+
+@utility bevel {
+  border: 2px solid;
+  border-color: #3e3e46 #141418 #141418 #3e3e46;
+}
+
+@utility recess {
+  border: 2px solid;
+  border-color: #101014 #34343d #34343d #101014;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body {
+    @apply bg-void font-sans text-[#f1f2f5];
+  }
+
+  button,
+  select,
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  ::selection {
+    background: #38bdf8;
+    color: #09131b;
+  }
+
+  :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@keyframes voxel-walk {
+  from {
+    transform: translateY(0) rotate(-3deg);
+  }
+  to {
+    transform: translateY(-8px) rotate(3deg);
+  }
+}
+
+@keyframes voxel-spin {
+  from {
+    transform: rotateY(0deg);
+  }
+  to {
+    transform: rotateY(360deg);
+  }
+}
+
+@keyframes panorama {
+  from {
+    transform: scale(1.12) translateX(-3%);
+  }
+  to {
+    transform: scale(1.22) translateX(3%);
+  }
+}
