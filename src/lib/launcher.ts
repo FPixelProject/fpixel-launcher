@@ -1,0 +1,79 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+
+export type JavaInfo = {
+  available: boolean
+  version_raw: string | null
+  major_version: number | null
+}
+
+export type LaunchProgressEvent = {
+  status: 'idle' | 'launching' | 'running' | 'error'
+  stage: string
+  message: string
+  progress: number
+  world_name: string
+  connect_address: string
+}
+
+export type LaunchResult = {
+  pid: number
+  version_id: string
+  connect_address: string
+  minecraft_dir: string
+  instance_dir: string
+}
+
+export type LaunchParams = {
+  worldName: string
+  connectAddress: string
+  username: string
+  fpixelUuid: string
+  accessToken: string
+  registryUrl?: string
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
+export async function checkJava(): Promise<JavaInfo> {
+  if (!isTauriRuntime()) {
+    throw new Error('Java check is only available in the FPixel desktop app.')
+  }
+  return invoke<JavaInfo>('check_java')
+}
+
+export async function getLaunchStatus(): Promise<LaunchProgressEvent | null> {
+  if (!isTauriRuntime()) {
+    return null
+  }
+  return invoke<LaunchProgressEvent>('get_launch_status')
+}
+
+export async function launchMinecraft(params: LaunchParams): Promise<LaunchResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('Launching Minecraft is only supported inside the FPixel desktop app.')
+  }
+  return invoke<LaunchResult>('launch_minecraft', {
+    request: {
+      world_name: params.worldName,
+      connect_address: params.connectAddress,
+      username: params.username,
+      fpixel_uuid: params.fpixelUuid,
+      access_token: params.accessToken,
+      registry_url: params.registryUrl || null,
+    },
+  })
+}
+
+export async function listenLaunchProgress(
+  handler: (event: LaunchProgressEvent) => void,
+): Promise<UnlistenFn | null> {
+  if (!isTauriRuntime()) {
+    return null
+  }
+  return listen<LaunchProgressEvent>('launch-progress', (event) => {
+    handler(event.payload)
+  })
+}

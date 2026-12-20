@@ -174,6 +174,7 @@ export function Worlds({
   setWorlds,
   notify,
   accessToken,
+  launchingWorldName,
   onPlayWorld,
 }: {
   user: AuthProfile
@@ -181,6 +182,7 @@ export function Worlds({
   setWorlds: (v: World[] | ((prev: World[]) => World[])) => void
   notify: Notify
   accessToken?: string
+  launchingWorldName?: string
   onPlayWorld?: (world: World) => void
 }) {
   const [live, setLive] = useState(false)
@@ -428,6 +430,7 @@ export function Worlds({
                   {w.status === 'ACTIVE' ? (
                     <button
                       className={`${primary} w-full text-sm`}
+                      disabled={launchingWorldName === w.name}
                       onClick={() =>
                         onPlayWorld
                           ? onPlayWorld(w)
@@ -438,7 +441,8 @@ export function Worlds({
                             )
                       }
                     >
-                      <Icon name="play" size={13} className="fill-current" /> Join / Play
+                      <Icon name={launchingWorldName === w.name ? 'rotate' : 'play'} size={13} className={launchingWorldName === w.name ? '' : 'fill-current'} />{' '}
+                      {launchingWorldName === w.name ? 'Launching...' : 'Join / Play'}
                     </button>
                   ) : (
                     <button

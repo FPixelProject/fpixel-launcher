@@ -1,7 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod launcher;
+
 fn main() {
     tauri::Builder::default()
+        .manage(launcher::LauncherState::default())
+        .invoke_handler(tauri::generate_handler![
+            launcher::check_java,
+            launcher::get_launch_status,
+            launcher::launch_minecraft,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running FPixel v3 Launcher");
 }

@@ -1,0 +1,988 @@
+use futures_util::stream::{self, StreamExt};
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::Mutex;
+
+const DEFAULT_REGISTRY_URL: &str =
+    "https://raw.githubusercontent.com/FPixelProject/fpixel-packages-registry/main/registry.json";
+const DEFAULT_MOJANG_MANIFEST_URL: &str =
+    "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+const MOJANG_RESOURCES_BASE_URL: &str = "https://resources.download.minecraft.net";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct JavaInfo {
+    pub available: bool,
+    pub version_raw: Option<String>,
+    pub major_version: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaunchProgressEvent {
+    pub status: String,
+    pub stage: String,
+    pub message: String,
+    pub progress: u8,
+    pub world_name: String,
+    pub connect_address: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaunchStatusSnapshot {
+    pub status: String,
+    pub stage: String,
+    pub message: String,
+    pub progress: u8,
+    pub world_name: Option<String>,
+    pub connect_address: Option<String>,
+    pub pid: Option<u32>,
+    pub minecraft_dir: Option<String>,
+}
+
+impl Default for LaunchStatusSnapshot {
+    fn default() -> Self {
+        Self {
+            status: "idle".to_string(),
+            stage: "Idle".to_string(),
+            message: String::new(),
+            progress: 0,
+            world_name: None,
+            connect_address: None,
+            pid: None,
+            minecraft_dir: None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct LauncherState {
+    pub inner: Mutex<LaunchStatusSnapshot>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LaunchRequest {
+    pub world_name: String,
+    pub connect_address: String,
+    pub username: String,
+    pub fpixel_uuid: String,
+    pub access_token: String,
+    pub registry_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaunchResult {
+    pub pid: u32,
+    pub version_id: String,
+    pub connect_address: String,
+    pub minecraft_dir: String,
+    pub instance_dir: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RegistryIndex {
+    packages: Vec<RegistryPackage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RegistryPackage {
+    id: String,
+    name: String,
+    #[serde(rename = "type")]
+    pkg_type: String,
+    latest: String,
+    target_version: String,
+    #[serde(default)]
+    entrypoint: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
+    #[serde(default)]
+    mojang_manifest: Option<MojangManifestRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MojangManifestRef {
+    version_id: String,
+    manifest_url: String,
+    #[serde(default)]
+    patch_hooks: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangVersionManifest {
+    versions: Vec<MojangVersionSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangVersionSummary {
+    id: String,
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangVersionDetail {
+    id: String,
+    #[serde(rename = "mainClass")]
+    main_class: String,
+    #[serde(rename = "assetIndex")]
+    asset_index: MojangAssetIndexRef,
+    #[serde(rename = "javaVersion")]
+    java_version: Option<MojangJavaVersion>,
+    downloads: MojangDownloads,
+    libraries: Vec<MojangLibrary>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangJavaVersion {
+    #[serde(rename = "majorVersion")]
+    major_version: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangAssetIndexRef {
+    id: String,
+    sha1: String,
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangDownloads {
+    client: MojangArtifact,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangArtifact {
+    path: Option<String>,
+    sha1: String,
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangLibrary {
+    downloads: Option<MojangLibraryDownloads>,
+    rules: Option<Vec<MojangRule>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangLibraryDownloads {
+    artifact: Option<MojangArtifact>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MojangRule {
+    pub action: String,
+    pub os: Option<MojangOsRule>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MojangOsRule {
+    pub name: Option<String>,
+    pub arch: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetIndexFile {
+    objects: HashMap<String, AssetObject>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetObject {
+    hash: String,
+    size: u64,
+}
+
+pub fn parse_java_major(version_output: &str) -> Option<u32> {
+    let quoted = version_output.split('"').nth(1)?;
+    let mut parts = quoted.split('.');
+    let first = parts.next()?.parse::<u32>().ok()?;
+    if first == 1 {
+        parts.next()?.parse::<u32>().ok()
+    } else {
+        Some(first)
+    }
+}
+
+fn current_mojang_os() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "osx"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+fn current_mojang_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else if cfg!(target_arch = "x86") {
+        "x86"
+    } else {
+        "x86_64"
+    }
+}
+
+pub fn rule_matches_platform(rule: &MojangRule, os_name: &str, arch_name: &str) -> bool {
+    if let Some(os) = &rule.os {
+        if let Some(name) = &os.name {
+            if name != os_name {
+                return false;
+            }
+        }
+        if let Some(arch) = &os.arch {
+            if arch != arch_name {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub fn rules_allow_platform(rules: &[MojangRule], os_name: &str, arch_name: &str) -> bool {
+    if rules.is_empty() {
+        return true;
+    }
+    let mut allowed = false;
+    for rule in rules {
+        if rule_matches_platform(rule, os_name, arch_name) {
+            allowed = rule.action == "allow";
+        }
+    }
+    allowed
+}
+
+fn sanitize_instance_name(name: &str) -> String {
+    let sanitized: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches('-');
+    if trimmed.is_empty() {
+        "default".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn sha1_matches(path: &Path, expected_hex: &str) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return false;
+    };
+    let mut hasher = Sha1::new();
+    hasher.update(&bytes);
+    let actual = hex::encode(hasher.finalize());
+    actual.eq_ignore_ascii_case(expected_hex)
+}
+
+async fn download_if_needed(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_sha1: &str,
+) -> Result<(), String> {
+    if sha1_matches(dest, expected_sha1).await {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    }
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Download failed for {url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} downloading {url}", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading bytes from {url}: {e}"))?;
+    let mut hasher = Sha1::new();
+    hasher.update(&bytes);
+    let actual = hex::encode(hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected_sha1) {
+        return Err(format!(
+            "SHA-1 mismatch for {} (expected {expected_sha1}, got {actual})",
+            dest.display()
+        ));
+    }
+    tokio::fs::write(dest, &bytes)
+        .await
+        .map_err(|e| format!("Failed writing {}: {e}", dest.display()))?;
+    Ok(())
+}
+
+async fn set_progress(
+    app: &AppHandle,
+    state: &State<'_, LauncherState>,
+    status: &str,
+    stage: &str,
+    message: &str,
+    progress: u8,
+    world_name: &str,
+    connect_address: &str,
+    pid: Option<u32>,
+    minecraft_dir: Option<String>,
+) {
+    {
+        let mut guard = state.inner.lock().await;
+        guard.status = status.to_string();
+        guard.stage = stage.to_string();
+        guard.message = message.to_string();
+        guard.progress = progress;
+        guard.world_name = Some(world_name.to_string());
+        guard.connect_address = Some(connect_address.to_string());
+        if pid.is_some() {
+            guard.pid = pid;
+        }
+        if minecraft_dir.is_some() {
+            guard.minecraft_dir = minecraft_dir;
+        }
+    }
+    let _ = app.emit(
+        "launch-progress",
+        LaunchProgressEvent {
+            status: status.to_string(),
+            stage: stage.to_string(),
+            message: message.to_string(),
+            progress,
+            world_name: world_name.to_string(),
+            connect_address: connect_address.to_string(),
+        },
+    );
+}
+
+pub fn build_launch_args(
+    version_id: &str,
+    main_class: &str,
+    classpath: &str,
+    natives_dir: &Path,
+    game_dir: &Path,
+    assets_dir: &Path,
+    asset_index_id: &str,
+    username: &str,
+    uuid: &str,
+    access_token: &str,
+    connect_address: &str,
+    is_macos: bool,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if is_macos {
+        args.push("-XstartOnFirstThread".to_string());
+    }
+    args.push("-Xmx2G".to_string());
+    args.push("-XX:StackShadowPages=32".to_string());
+    args.push("--enable-native-access=ALL-UNNAMED".to_string());
+    args.push("--add-exports".to_string());
+    args.push("java.base/jdk.internal.misc=ALL-UNNAMED".to_string());
+    args.push(format!("-Djava.library.path={}/java", natives_dir.display()));
+    args.push(format!("-Djna.tmpdir={}/jna", natives_dir.display()));
+    args.push(format!(
+        "-Dorg.lwjgl.system.SharedLibraryExtractPath={}/lwjgl",
+        natives_dir.display()
+    ));
+    args.push("-cp".to_string());
+    args.push(classpath.to_string());
+    args.push(main_class.to_string());
+    args.push("--username".to_string());
+    args.push(username.to_string());
+    args.push("--version".to_string());
+    args.push(version_id.to_string());
+    args.push("--gameDir".to_string());
+    args.push(game_dir.display().to_string());
+    args.push("--assetsDir".to_string());
+    args.push(assets_dir.display().to_string());
+    args.push("--assetIndex".to_string());
+    args.push(asset_index_id.to_string());
+    args.push("--uuid".to_string());
+    args.push(uuid.to_string());
+    args.push("--accessToken".to_string());
+    args.push(access_token.to_string());
+    args.push("--userType".to_string());
+    args.push("msa".to_string());
+    args.push("--versionType".to_string());
+    args.push("FPixel-v3".to_string());
+    if !connect_address.trim().is_empty() {
+        args.push("--quickPlayMultiplayer".to_string());
+        args.push(connect_address.trim().to_string());
+    }
+    args
+}
+
+async fn run_java_check() -> JavaInfo {
+    let output = tokio::process::Command::new("java")
+        .arg("-version")
+        .output()
+        .await;
+    match output {
+        Ok(out) => {
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stderr),
+                String::from_utf8_lossy(&out.stdout)
+            );
+            let first_line = combined
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(ToString::to_string);
+            let major = parse_java_major(&combined);
+            JavaInfo {
+                available: out.status.success() && major.is_some(),
+                version_raw: first_line,
+                major_version: major,
+            }
+        }
+        Err(_) => JavaInfo {
+            available: false,
+            version_raw: None,
+            major_version: None,
+        },
+    }
+}
+
+#[tauri::command]
+pub async fn check_java() -> Result<JavaInfo, String> {
+    Ok(run_java_check().await)
+}
+
+#[tauri::command]
+pub async fn get_launch_status(state: State<'_, LauncherState>) -> Result<LaunchStatusSnapshot, String> {
+    Ok(state.inner.lock().await.clone())
+}
+
+#[tauri::command]
+pub async fn launch_minecraft(
+    app: AppHandle,
+    state: State<'_, LauncherState>,
+    request: LaunchRequest,
+) -> Result<LaunchResult, String> {
+    let world_name = request.world_name.trim().to_string();
+    let connect_address = request.connect_address.trim().to_string();
+    if connect_address.is_empty() {
+        return Err("No active connect address available. Start the cloud world first.".to_string());
+    }
+
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
+    let mc_dir = app_data_dir.join("minecraft");
+    let mc_dir_str = mc_dir.display().to_string();
+
+    set_progress(
+        &app,
+        &state,
+        "launching",
+        "Checking Java",
+        "Checking installed Java runtime...",
+        5,
+        &world_name,
+        &connect_address,
+        None,
+        Some(mc_dir_str.clone()),
+    )
+    .await;
+
+    let java = run_java_check().await;
+    if !java.available {
+        let err = "Java runtime not found on PATH. Install Java 25 (OpenJDK 25) and try again.".to_string();
+        set_progress(
+            &app,
+            &state,
+            "error",
+            "Java missing",
+            &err,
+            0,
+            &world_name,
+            &connect_address,
+            None,
+            Some(mc_dir_str),
+        )
+        .await;
+        return Err(err);
+    }
+
+    let result = execute_launch(
+        &app,
+        &state,
+        &mc_dir,
+        &request,
+        java.major_version.unwrap_or(0),
+    )
+    .await;
+
+    if let Err(ref err) = result {
+        set_progress(
+            &app,
+            &state,
+            "error",
+            "Launch failed",
+            err,
+            0,
+            &world_name,
+            &connect_address,
+            None,
+            Some(mc_dir_str),
+        )
+        .await;
+    }
+    result
+}
+
+async fn execute_launch(
+    app: &AppHandle,
+    state: &State<'_, LauncherState>,
+    mc_dir: &Path,
+    request: &LaunchRequest,
+    java_major: u32,
+) -> Result<LaunchResult, String> {
+    let world_name = request.world_name.trim();
+    let connect_address = request.connect_address.trim();
+    let registry_url = request
+        .registry_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_REGISTRY_URL);
+
+    let client = reqwest::Client::builder()
+        .user_agent("fpixel-launcher/0.1.0")
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
+
+    set_progress(
+        app,
+        state,
+        "launching",
+        "Fetching manifest",
+        "Loading FPixel package registry & Mojang 26.3 manifest...",
+        15,
+        world_name,
+        connect_address,
+        None,
+        None,
+    )
+    .await;
+
+    let registry: RegistryIndex = client
+        .get(registry_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch package registry: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Package registry returned error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid registry.json: {e}"))?;
+
+    let base_pkg = registry
+        .packages
+        .iter()
+        .find(|p| p.id == "fpixel-minecraft-base" || p.pkg_type == "base")
+        .ok_or_else(|| "Registry is missing fpixel-minecraft-base entry.".to_string())?;
+    let loader_pkg = registry
+        .packages
+        .iter()
+        .find(|p| p.id == "fpixel-package-loader" || p.pkg_type == "loader")
+        .cloned();
+
+    let manifest_ref = base_pkg
+        .mojang_manifest
+        .as_ref()
+        .ok_or_else(|| "fpixel-minecraft-base is missing mojang_manifest metadata.".to_string())?;
+    let target_version = manifest_ref.version_id.clone();
+    let manifest_url = if manifest_ref.manifest_url.trim().is_empty() {
+        DEFAULT_MOJANG_MANIFEST_URL
+    } else {
+        manifest_ref.manifest_url.as_str()
+    };
+
+    let mojang_manifest: MojangVersionManifest = client
+        .get(manifest_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch Mojang version manifest: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Mojang manifest returned error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Mojang manifest JSON: {e}"))?;
+
+    let version_entry = mojang_manifest
+        .versions
+        .iter()
+        .find(|v| v.id == target_version)
+        .ok_or_else(|| format!("Minecraft version {target_version} not found in Mojang manifest."))?;
+
+    let version_dir = mc_dir.join("versions").join(&target_version);
+    tokio::fs::create_dir_all(&version_dir)
+        .await
+        .map_err(|e| format!("Failed creating version dir: {e}"))?;
+    let version_json_path = version_dir.join(format!("{target_version}.json"));
+
+    let version_json_bytes = client
+        .get(&version_entry.url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch Mojang {target_version}.json: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Mojang {target_version}.json returned error: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading {target_version}.json: {e}"))?;
+    tokio::fs::write(&version_json_path, &version_json_bytes)
+        .await
+        .map_err(|e| format!("Failed caching {target_version}.json: {e}"))?;
+
+    let detail: MojangVersionDetail = serde_json::from_slice(&version_json_bytes)
+        .map_err(|e| format!("Invalid {target_version}.json metadata: {e}"))?;
+
+    let required_java = detail
+        .java_version
+        .as_ref()
+        .map(|j| j.major_version)
+        .unwrap_or(21);
+    if java_major < required_java {
+        return Err(format!(
+            "Minecraft {} requires Java {required_java}+ (found Java {java_major}). Please install Java {required_java}.",
+            detail.id
+        ));
+    }
+
+    set_progress(
+        app,
+        state,
+        "launching",
+        "Downloading client/libraries",
+        &format!("Verifying Minecraft {} client.jar...", detail.id),
+        25,
+        world_name,
+        connect_address,
+        None,
+        None,
+    )
+    .await;
+
+    let client_jar_path = version_dir.join(format!("{}.jar", detail.id));
+    download_if_needed(
+        &client,
+        &detail.downloads.client.url,
+        &client_jar_path,
+        &detail.downloads.client.sha1,
+    )
+    .await?;
+
+    let os_name = current_mojang_os();
+    let arch_name = current_mojang_arch();
+    let libraries_dir = mc_dir.join("libraries");
+
+    let mut lib_tasks: Vec<(String, PathBuf, String)> = Vec::new();
+    let mut classpath_entries: Vec<String> = Vec::new();
+
+    for lib in &detail.libraries {
+        if let Some(rules) = &lib.rules {
+            if !rules_allow_platform(rules, os_name, arch_name) {
+                continue;
+            }
+        }
+        if let Some(downloads) = &lib.downloads {
+            if let Some(artifact) = &downloads.artifact {
+                if let Some(rel_path) = &artifact.path {
+                    let dest = libraries_dir.join(rel_path);
+                    classpath_entries.push(dest.display().to_string());
+                    lib_tasks.push((artifact.url.clone(), dest, artifact.sha1.clone()));
+                }
+            }
+        }
+    }
+    classpath_entries.push(client_jar_path.display().to_string());
+
+    let total_libs = lib_tasks.len();
+    set_progress(
+        app,
+        state,
+        "launching",
+        "Downloading client/libraries",
+        &format!("Downloading/verifying {total_libs} libraries..."),
+        40,
+        world_name,
+        connect_address,
+        None,
+        None,
+    )
+    .await;
+
+    let lib_results = stream::iter(lib_tasks)
+        .map(|(url, dest, sha1)| {
+            let client = client.clone();
+            async move { download_if_needed(&client, &url, &dest, &sha1).await }
+        })
+        .buffer_unordered(16)
+        .collect::<Vec<_>>()
+        .await;
+    for res in lib_results {
+        res?;
+    }
+
+    set_progress(
+        app,
+        state,
+        "launching",
+        "Downloading assets",
+        "Checking Minecraft assets index & objects...",
+        60,
+        world_name,
+        connect_address,
+        None,
+        None,
+    )
+    .await;
+
+    let assets_dir = mc_dir.join("assets");
+    let asset_index_path = assets_dir
+        .join("indexes")
+        .join(format!("{}.json", detail.asset_index.id));
+    download_if_needed(
+        &client,
+        &detail.asset_index.url,
+        &asset_index_path,
+        &detail.asset_index.sha1,
+    )
+    .await?;
+
+    let asset_index_raw = tokio::fs::read_to_string(&asset_index_path)
+        .await
+        .map_err(|e| format!("Failed reading asset index: {e}"))?;
+    let asset_index: AssetIndexFile = serde_json::from_str(&asset_index_raw)
+        .map_err(|e| format!("Invalid asset index JSON: {e}"))?;
+
+    let objects_dir = assets_dir.join("objects");
+    let mut unique_objects: HashMap<String, u64> = HashMap::new();
+    for obj in asset_index.objects.values() {
+        unique_objects.insert(obj.hash.clone(), obj.size);
+    }
+
+    let mut missing_assets: Vec<(String, PathBuf, String)> = Vec::new();
+    for (hash, size) in unique_objects {
+        if hash.len() < 2 {
+            continue;
+        }
+        let prefix = &hash[..2];
+        let dest = objects_dir.join(prefix).join(&hash);
+        if let Ok(meta) = tokio::fs::metadata(&dest).await {
+            if meta.len() == size {
+                continue;
+            }
+        }
+        let url = format!("{MOJANG_RESOURCES_BASE_URL}/{prefix}/{hash}");
+        missing_assets.push((url, dest, hash));
+    }
+
+    if !missing_assets.is_empty() {
+        let count = missing_assets.len();
+        set_progress(
+            app,
+            state,
+            "launching",
+            "Downloading assets",
+            &format!("Downloading {count} missing asset objects..."),
+            72,
+            world_name,
+            connect_address,
+            None,
+            None,
+        )
+        .await;
+
+        let asset_results = stream::iter(missing_assets)
+            .map(|(url, dest, sha1)| {
+                let client = client.clone();
+                async move { download_if_needed(&client, &url, &dest, &sha1).await }
+            })
+            .buffer_unordered(24)
+            .collect::<Vec<_>>()
+            .await;
+        for res in asset_results {
+            res?;
+        }
+    }
+
+    set_progress(
+        app,
+        state,
+        "launching",
+        "Preparing FPixel Loader",
+        "Preparing instance directory & FPixel Package Loader...",
+        85,
+        world_name,
+        connect_address,
+        None,
+        None,
+    )
+    .await;
+
+    let instance_dir = mc_dir.join("instances").join(sanitize_instance_name(world_name));
+    let lua_mods_dir = instance_dir.join("mods").join("lua");
+    let natives_dir = version_dir.join("natives");
+    tokio::fs::create_dir_all(&lua_mods_dir)
+        .await
+        .map_err(|e| format!("Failed creating instance Lua mods dir: {e}"))?;
+    tokio::fs::create_dir_all(natives_dir.join("java"))
+        .await
+        .map_err(|e| format!("Failed creating natives dir: {e}"))?;
+    tokio::fs::create_dir_all(natives_dir.join("jna"))
+        .await
+        .map_err(|e| format!("Failed creating jna dir: {e}"))?;
+    tokio::fs::create_dir_all(natives_dir.join("lwjgl"))
+        .await
+        .map_err(|e| format!("Failed creating lwjgl dir: {e}"))?;
+
+    if let Some(loader) = loader_pkg {
+        let meta_path = instance_dir.join("fpixel-loader.json");
+        let meta_json = serde_json::to_string_pretty(&loader)
+            .map_err(|e| format!("Failed serializing loader metadata: {e}"))?;
+        tokio::fs::write(&meta_path, meta_json)
+            .await
+            .map_err(|e| format!("Failed writing fpixel-loader.json: {e}"))?;
+
+        let bootstrap_path = lua_mods_dir.join("bootstrap.lua");
+        if !bootstrap_path.exists() {
+            let content = format!(
+                "-- FPixel Package Loader bootstrap ({} v{})\n-- Target Minecraft: {}\nreturn {{\n  loader_id = {:?},\n  loader_version = {:?},\n  target_version = {:?},\n}}\n",
+                loader.id, loader.latest, loader.target_version, loader.id, loader.latest, loader.target_version
+            );
+            tokio::fs::write(&bootstrap_path, content)
+                .await
+                .map_err(|e| format!("Failed writing bootstrap.lua: {e}"))?;
+        }
+    }
+
+    set_progress(
+        app,
+        state,
+        "launching",
+        "Launching Minecraft...",
+        &format!("Starting Minecraft {} and connecting to {connect_address}...", detail.id),
+        95,
+        world_name,
+        connect_address,
+        None,
+        None,
+    )
+    .await;
+
+    let cp_sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+    let classpath = classpath_entries.join(cp_sep);
+    let jvm_and_game_args = build_launch_args(
+        &detail.id,
+        &detail.main_class,
+        &classpath,
+        &natives_dir,
+        &instance_dir,
+        &assets_dir,
+        &detail.asset_index.id,
+        &request.username,
+        &request.fpixel_uuid,
+        &request.access_token,
+        connect_address,
+        cfg!(target_os = "macos"),
+    );
+
+    let child = tokio::process::Command::new("java")
+        .args(&jvm_and_game_args)
+        .current_dir(&instance_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn Minecraft JVM process: {e}"))?;
+
+    let pid = child.id().unwrap_or(0);
+
+    set_progress(
+        app,
+        state,
+        "running",
+        "Running",
+        &format!("Minecraft {} running (PID {pid}) → {connect_address}", detail.id),
+        100,
+        world_name,
+        connect_address,
+        Some(pid),
+        Some(mc_dir.display().to_string()),
+    )
+    .await;
+
+    Ok(LaunchResult {
+        pid,
+        version_id: detail.id,
+        connect_address: connect_address.to_string(),
+        minecraft_dir: mc_dir.display().to_string(),
+        instance_dir: instance_dir.display().to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_modern_and_legacy_java_versions() {
+        assert_eq!(parse_java_major("openjdk version \"25.0.4.1\" 2026-08-18"), Some(25));
+        assert_eq!(parse_java_major("java version \"21.0.2\""), Some(21));
+        assert_eq!(parse_java_major("java version \"1.8.0_402\""), Some(8));
+        assert_eq!(parse_java_major("invalid output"), None);
+    }
+
+    #[test]
+    fn evaluates_mojang_platform_rules() {
+        let osx_only = vec![MojangRule {
+            action: "allow".to_string(),
+            os: Some(MojangOsRule {
+                name: Some("osx".to_string()),
+                arch: None,
+            }),
+        }];
+        assert!(rules_allow_platform(&osx_only, "osx", "arm64"));
+        assert!(!rules_allow_platform(&osx_only, "windows", "x86_64"));
+    }
+
+    #[test]
+    fn builds_quick_play_launch_args() {
+        let args = build_launch_args(
+            "26.3",
+            "net.minecraft.client.main.Main",
+            "/a.jar:/b.jar",
+            Path::new("/mc/natives"),
+            Path::new("/mc/instances/survival"),
+            Path::new("/mc/assets"),
+            "34",
+            "Jay_V0",
+            "a747e018-6141-486e-90a4-659a097178fb",
+            "token123",
+            "127.0.0.1:55000",
+            true,
+        );
+        assert!(args.contains(&"-XstartOnFirstThread".to_string()));
+        let idx = args
+            .iter()
+            .position(|a| a == "--quickPlayMultiplayer")
+            .expect("missing quickPlayMultiplayer");
+        assert_eq!(args.get(idx + 1).map(String::as_str), Some("127.0.0.1:55000"));
+    }
+}

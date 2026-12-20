@@ -14,7 +14,8 @@ import { Online } from './components/ui/Online'
 import { SceneArt } from './components/ui/SceneArt'
 import { WindowControls } from './components/ui/WindowControls'
 import { clearStoredSession, createDevOfflineSession, loadStoredSession, refreshStoredProfile } from './lib/auth'
-import { platformApi } from './lib/config'
+import { platformApi, appConfig } from './lib/config'
+import { isTauriRuntime, launchMinecraft, listenLaunchProgress, type LaunchProgressEvent } from './lib/launcher'
 import {
   descriptions,
   fmt,
@@ -40,6 +41,8 @@ export default function App() {
   const [device, setDevice] = useState('Keyboard & Mouse')
   const [friends, setFriends] = useState(false)
   const [friendCounts, setFriendCounts] = useState({ friends: 0, incoming: 0 })
+  const [launchProgress, setLaunchProgress] = useState<LaunchProgressEvent | null>(null)
+  const [launchingWorld, setLaunchingWorld] = useState('')
   const [profile, setProfile] = useState(false)
   const [choice, setChoice] = useState<PlayMode | null>(null)
   const [recent, setRecent] = useState<Recent[]>(() => {
@@ -88,6 +91,21 @@ export default function App() {
       /* storage can be blocked */
     }
   }, [recent])
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null
+    void listenLaunchProgress((payload) => {
+      setLaunchProgress(payload)
+      if (payload.status === 'running' || payload.status === 'error') {
+        setLaunchingWorld('')
+      }
+    }).then((fn) => {
+      unlisten = fn
+    })
+    return () => {
+      if (unlisten) unlisten()
+    }
+  }, [])
 
   useEffect(() => {
     if (!session || session.profile.isOfflinePreview) {
@@ -333,10 +351,31 @@ export default function App() {
                   setWorlds={setWorlds}
                   notify={notify}
                   accessToken={session?.accessToken}
-                  onPlayWorld={(world) => {
+                  launchingWorldName={launchingWorld}
+                  onPlayWorld={async (world) => {
                     play({ name: world.name, mode: 'Realms', art: world.art, time: Date.now() })
-                    if (world.connectAddress) {
-                      notify(`Connect to ${world.name} at ${world.connectAddress}`)
+                    if (!world.connectAddress) {
+                      notify(`Start ${world.name} first to get a live connect address.`)
+                      return
+                    }
+                    if (!isTauriRuntime()) {
+                      notify(`Launching Minecraft is only supported in the desktop app (${world.connectAddress}).`)
+                      return
+                    }
+                    setLaunchingWorld(world.name)
+                    try {
+                      const result = await launchMinecraft({
+                        worldName: world.name,
+                        connectAddress: world.connectAddress,
+                        username: user.username,
+                        fpixelUuid: user.fpixel_uuid,
+                        accessToken: session.accessToken,
+                        registryUrl: appConfig.packagesRegistryUrl,
+                      })
+                      notify(`Minecraft ${result.version_id} launched (PID ${result.pid}) → ${result.connect_address}`)
+                    } catch (err) {
+                      setLaunchingWorld('')
+                      notify(err instanceof Error ? err.message : 'Failed to launch Minecraft.')
                     }
                   }}
                 />
@@ -351,6 +390,34 @@ export default function App() {
                 <Packages notify={notify} />
               </div>
             </div>
+
+            {launchProgress && launchProgress.status !== 'idle' && (
+              <div
+                role="status"
+                className={`mt-1.5 shrink-0 border px-3 py-2 font-mono text-xs ${
+                  launchProgress.status === 'error'
+                    ? 'border-[#9e4d54] bg-[#3b1d24] text-[#ffc4c7]'
+                    : launchProgress.status === 'running'
+                      ? 'border-[#2c483e] bg-[#172722] text-online'
+                      : 'border-[#38627a] bg-[#132635] text-ice'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate">
+                    <strong>{launchProgress.stage}</strong> · {launchProgress.message}
+                  </span>
+                  <span>{launchProgress.progress}%</span>
+                </div>
+                {launchProgress.status === 'launching' && (
+                  <div className="mt-1.5 h-1.5 w-full bg-[#0d1822]">
+                    <div
+                      className="h-full bg-ice transition-all duration-300"
+                      style={{ width: `${Math.min(100, Math.max(0, launchProgress.progress))}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             <footer className="mt-1.5 hidden shrink-0 flex-wrap justify-between gap-1 border-t border-[#303039] pt-1.5 font-mono text-xs text-muted sm:flex">
               <span>FPIXEL v3 / DESKTOP LAUNCHER</span>
