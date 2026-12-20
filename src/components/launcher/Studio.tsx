@@ -111,6 +111,45 @@ function renderPresetTo64x64PngBase64(presetIndex: number, slim: boolean): strin
   return stripDataUrlPrefix(canvas.toDataURL('image/png'))
 }
 
+function convertLegacySkinTo64x64(img: HTMLImageElement): string {
+  const canvas = document.createElement('canvas')
+  canvas.width = 64
+  canvas.height = 64
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    throw new Error('Canvas 2D context is not available.')
+  }
+  ctx.imageSmoothingEnabled = false
+  ctx.clearRect(0, 0, 64, 64)
+  ctx.drawImage(img, 0, 0, 64, 32)
+
+  const copyFlipped = (sx: number, sy: number, sw: number, sh: number, dx: number, dy: number) => {
+    ctx.save()
+    ctx.translate(dx + sw, dy)
+    ctx.scale(-1, 1)
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh)
+    ctx.restore()
+  }
+
+  // Right leg (0,16) -> Left leg (16,48)
+  copyFlipped(4, 16, 4, 4, 20, 48) // top
+  copyFlipped(8, 16, 4, 4, 24, 48) // bottom
+  copyFlipped(0, 20, 4, 12, 24, 52) // outer -> inner
+  copyFlipped(4, 20, 4, 12, 20, 52) // front
+  copyFlipped(8, 20, 4, 12, 16, 52) // inner -> outer
+  copyFlipped(12, 20, 4, 12, 28, 52) // back
+
+  // Right arm (40,16) -> Left arm (32,48)
+  copyFlipped(44, 16, 4, 4, 36, 48) // top
+  copyFlipped(48, 16, 4, 4, 40, 48) // bottom
+  copyFlipped(40, 20, 4, 12, 40, 52) // outer -> inner
+  copyFlipped(44, 20, 4, 12, 36, 52) // front
+  copyFlipped(48, 20, 4, 12, 32, 52) // inner -> outer
+  copyFlipped(52, 20, 4, 12, 44, 52) // back
+
+  return canvas.toDataURL('image/png')
+}
+
 function Upload({ title, file, onFile }: { title: string; file: string; onFile: (f?: File) => void }) {
   const ref = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
@@ -128,6 +167,7 @@ function Upload({ title, file, onFile }: { title: string; file: string; onFile: 
         }}
       />
       <button
+        type="button"
         className={`flex min-h-24 w-full flex-col items-center justify-center gap-1 border-2 border-dashed bg-slot p-3 text-center text-sm hover:border-ice ${
           over ? 'border-ice' : 'border-[#525260]'
         }`}
@@ -199,7 +239,8 @@ export function Studio({
 
   function readFile(f: File | undefined, isSkin: boolean) {
     if (!f) return
-    if (!f.name.toLowerCase().endsWith('.png')) {
+    const isPng = f.type === 'image/png' || f.name.toLowerCase().endsWith('.png')
+    if (!isPng) {
       notify('Choose a valid .png image file.')
       return
     }
@@ -212,15 +253,30 @@ export function Studio({
       const dataUrl = String(reader.result)
       const img = new Image()
       img.onload = () => {
-        if (isSkin && (img.width !== 64 || img.height !== 64)) {
-          notify('Skin PNG must be exactly 64 × 64 pixels.')
+        if (isSkin) {
+          if (img.width === 64 && img.height === 64) {
+            setSkin({ url: dataUrl, name: f.name })
+            notify(`${f.name} loaded into preview`)
+            return
+          }
+          if (img.width === 64 && img.height === 32) {
+            try {
+              const converted = convertLegacySkinTo64x64(img)
+              setSkin({ url: converted, name: f.name })
+              notify(`${f.name} (64×32 legacy) converted to 64×64 preview`)
+            } catch {
+              notify('Could not convert legacy 64×32 skin.')
+            }
+            return
+          }
+          notify('Skin PNG must be 64 × 64 (or legacy 64 × 32) pixels.')
           return
         }
-        if (!isSkin && (img.width !== 64 || img.height !== 32)) {
-          notify('Cape PNG must be exactly 64 × 32 pixels.')
+        if (!(img.width === 64 && (img.height === 32 || img.height === 64))) {
+          notify('Cape PNG must be 64 × 32 or 64 × 64 pixels.')
           return
         }
-        ;(isSkin ? setSkin : setCape)({ url: dataUrl, name: f.name })
+        setCape({ url: dataUrl, name: f.name })
         notify(`${f.name} loaded into preview`)
       }
       img.onerror = () => notify('Could not read this PNG.')
