@@ -71,5 +71,5 @@ jobs:
           releaseName: 'FPixel v3 Launcher ${{ github.event.inputs.tag_name || github.ref_name }}'
           releaseBody: 'Automated installer build for FPixel v3 Launcher.'
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ contains(github.event.inputs.tag_name || github.ref_name, '-') }}
           args: ${{ matrix.args }}
