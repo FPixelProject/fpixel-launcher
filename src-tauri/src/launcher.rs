@@ -15,6 +15,9 @@ const DEFAULT_REGISTRY_URL: &str =
 const DEFAULT_MOJANG_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const MOJANG_RESOURCES_BASE_URL: &str = "https://resources.download.minecraft.net";
+const AUTHLIB_INJECTOR_VERSION: &str = "1.2.8";
+const AUTHLIB_INJECTOR_URL: &str =
+    "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct JavaInfo {
@@ -73,6 +76,7 @@ pub struct LaunchRequest {
     pub fpixel_uuid: String,
     pub access_token: String,
     pub registry_url: Option<String>,
+    pub platform_api_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -375,6 +379,42 @@ async fn set_progress(
     );
 }
 
+async fn ensure_authlib_injector(
+    client: &reqwest::Client,
+    libraries_dir: &Path,
+) -> Result<PathBuf, String> {
+    let dest = libraries_dir.join(format!("authlib-injector-{AUTHLIB_INJECTOR_VERSION}.jar"));
+    if let Ok(meta) = tokio::fs::metadata(&dest).await {
+        if meta.len() > 0 {
+            return Ok(dest);
+        }
+    }
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    }
+    let resp = client
+        .get(AUTHLIB_INJECTOR_URL)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download authlib-injector: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} downloading authlib-injector", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading authlib-injector bytes: {e}"))?;
+    if bytes.is_empty() {
+        return Err("Downloaded authlib-injector jar is empty.".to_string());
+    }
+    tokio::fs::write(&dest, &bytes)
+        .await
+        .map_err(|e| format!("Failed writing {}: {e}", dest.display()))?;
+    Ok(dest)
+}
+
 pub fn build_launch_args(
     version_id: &str,
     main_class: &str,
@@ -388,8 +428,15 @@ pub fn build_launch_args(
     access_token: &str,
     connect_address: &str,
     is_macos: bool,
+    authlib_agent: Option<(&Path, &str)>,
 ) -> Vec<String> {
     let mut args = Vec::new();
+    if let Some((jar_path, api_url)) = authlib_agent {
+        let trimmed_url = api_url.trim().trim_end_matches('/');
+        if !trimmed_url.is_empty() {
+            args.push(format!("-javaagent:{}={}", jar_path.display(), trimmed_url));
+        }
+    }
     if is_macos {
         args.push("-XstartOnFirstThread".to_string());
     }
@@ -1007,6 +1054,21 @@ async fn execute_launch(
     )
     .await;
 
+    let authlib_api_url = request
+        .platform_api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let authlib_jar_path = if authlib_api_url.is_some() {
+        ensure_authlib_injector(&client, &libraries_dir).await.ok()
+    } else {
+        None
+    };
+    let authlib_agent = match (&authlib_jar_path, authlib_api_url) {
+        (Some(jar), Some(url)) => Some((jar.as_path(), url)),
+        _ => None,
+    };
+
     let cp_sep = if cfg!(target_os = "windows") { ";" } else { ":" };
     let classpath = classpath_entries.join(cp_sep);
     let jvm_and_game_args = build_launch_args(
@@ -1022,6 +1084,7 @@ async fn execute_launch(
         &request.access_token,
         connect_address,
         cfg!(target_os = "macos"),
+        authlib_agent,
     );
 
     let child = tokio::process::Command::new("java")
@@ -1099,12 +1162,40 @@ mod tests {
             "token123",
             "127.0.0.1:55000",
             true,
+            None,
         );
         assert!(args.contains(&"-XstartOnFirstThread".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("-javaagent:")));
         let idx = args
             .iter()
             .position(|a| a == "--quickPlayMultiplayer")
             .expect("missing quickPlayMultiplayer");
         assert_eq!(args.get(idx + 1).map(String::as_str), Some("127.0.0.1:55000"));
+    }
+
+    #[test]
+    fn includes_authlib_injector_javaagent_when_configured() {
+        let args = build_launch_args(
+            "26.3",
+            "net.minecraft.client.main.Main",
+            "/a.jar:/b.jar",
+            Path::new("/mc/natives"),
+            Path::new("/mc/instances/fpixel-v3"),
+            Path::new("/mc/assets"),
+            "34",
+            "Jay_V0",
+            "a747e018-6141-486e-90a4-659a097178fb",
+            "token123",
+            "127.0.0.1:55000",
+            true,
+            Some((
+                Path::new("/mc/libraries/authlib-injector-1.2.8.jar"),
+                "http://127.0.0.1:3000/",
+            )),
+        );
+        assert_eq!(
+            args.first().map(String::as_str),
+            Some("-javaagent:/mc/libraries/authlib-injector-1.2.8.jar=http://127.0.0.1:3000")
+        );
     }
 }

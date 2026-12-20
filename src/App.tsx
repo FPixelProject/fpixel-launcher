@@ -322,6 +322,7 @@ export default function App() {
         fpixelUuid: user.fpixel_uuid,
         accessToken: session.accessToken,
         registryUrl: appConfig.packagesRegistryUrl,
+        platformApiUrl: appConfig.platformApiUrl,
       })
       if (result.already_running) {
         notify(
@@ -473,7 +474,7 @@ export default function App() {
                 />
               </div>
               <div hidden={page !== 1}>
-                <Studio notify={notify} save={setLook} />
+                <Studio accessToken={session?.accessToken} notify={notify} save={setLook} />
               </div>
               <div hidden={page !== 2}>
                 <Worlds

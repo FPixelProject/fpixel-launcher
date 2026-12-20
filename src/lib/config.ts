@@ -114,6 +114,16 @@ export type ProfileSummaryResponse = {
   stats: Record<string, Record<string, number>>
 }
 
+export type SkinResponse = {
+  fpixel_uuid?: string
+  skin_model: 'classic' | 'slim'
+  skin_sha256?: string
+  skin_url: string | null
+  cape_sha256?: string | null
+  cape_url: string | null
+  updated_at: string | null
+}
+
 export type CloudWorldOwnerApi = {
   fpixel_uuid: string
   username: string | null
@@ -389,6 +399,32 @@ export const platformApi = {
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
+    })
+  },
+
+  async getMySkin(accessToken: string): Promise<SkinResponse> {
+    return requestPlatformJson('/me/skin', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    })
+  },
+
+  async uploadMySkin(
+    accessToken: string,
+    payload: {
+      skin_png_base64: string
+      skin_model: 'classic' | 'slim'
+      cape_png_base64?: string | null
+    },
+  ): Promise<SkinResponse> {
+    return requestPlatformJson('/me/skin', {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
     })
   },
 

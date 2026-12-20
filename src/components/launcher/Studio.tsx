@@ -1,10 +1,115 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { platformApi } from '../../lib/config'
+import { avatarPalettes } from '../../lib/data'
 import { button, panel, primary } from '../../lib/styles'
 import type { Look, Notify } from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
 import { Doll } from '../ui/Doll'
 import { Icon } from '../ui/Icon'
 import { SectionTitle } from '../ui/SectionTitle'
+
+const MAX_PNG_BYTES = 64 * 1024
+
+function stripDataUrlPrefix(value: string): string {
+  const idx = value.indexOf(',')
+  return idx >= 0 && value.startsWith('data:') ? value.slice(idx + 1) : value
+}
+
+async function urlToRawBase64(url: string): Promise<string> {
+  if (url.startsWith('data:')) {
+    return stripDataUrlPrefix(url)
+  }
+  const response = await fetch(url)
+  if (!response.ok) {
+    throw new Error(`Could not load existing texture (HTTP ${response.status}).`)
+  }
+  const blob = await response.blob()
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(stripDataUrlPrefix(String(reader.result)))
+    reader.onerror = () => reject(new Error('Failed to encode texture as PNG base64.'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+/**
+ * Generates a valid 64x64 Minecraft skin PNG (base64, without data URL prefix)
+ * matching the selected built-in preset palette.
+ */
+function renderPresetTo64x64PngBase64(presetIndex: number, slim: boolean): string {
+  const p = avatarPalettes[presetIndex % avatarPalettes.length]
+  const canvas = document.createElement('canvas')
+  canvas.width = 64
+  canvas.height = 64
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    throw new Error('Canvas 2D context is not available.')
+  }
+  ctx.clearRect(0, 0, 64, 64)
+
+  const rect = (x: number, y: number, w: number, h: number, fill: string) => {
+    ctx.fillStyle = fill
+    ctx.fillRect(x, y, w, h)
+  }
+
+  // Head (base layer 0..32, 0..16)
+  rect(8, 0, 8, 8, p.color) // top
+  rect(16, 0, 8, 8, p.skin) // bottom
+  rect(0, 8, 8, 8, p.skin) // right
+  rect(8, 8, 8, 8, p.skin) // front
+  rect(16, 8, 8, 8, p.skin) // left
+  rect(24, 8, 8, 8, p.color) // back
+
+  // Hair cap & sides
+  rect(0, 8, 8, 3, p.color)
+  rect(0, 11, 2, 3, p.color)
+  rect(16, 8, 8, 3, p.color)
+  rect(22, 11, 2, 3, p.color)
+  rect(8, 8, 8, 2, p.color)
+  rect(8, 10, 1, 1, p.color)
+  rect(15, 10, 1, 1, p.color)
+
+  // Eyes & subtle mouth
+  rect(9, 12, 2, 1, '#201a27')
+  rect(9, 12, 1, 1, '#eef9ff')
+  rect(13, 12, 2, 1, '#201a27')
+  rect(14, 12, 1, 1, '#eef9ff')
+  rect(11, 14, 2, 1, '#7a4b49')
+
+  // Body (16..40, 16..32)
+  rect(16, 16, 24, 16, p.tone)
+  rect(20, 20, 8, 12, p.tone)
+  rect(23, 22, 2, 3, '#f6e8bc') // chest emblem accent
+  rect(22, 23, 4, 1, '#f6e8bc')
+
+  // Pants & boots shared colors
+  const pants = '#354157'
+  const boots = '#78849a'
+
+  // Right Leg (0..16, 16..32)
+  rect(0, 16, 16, 16, pants)
+  rect(0, 29, 16, 3, boots)
+
+  // Left Leg (16..32, 48..64)
+  rect(16, 48, 16, 16, pants)
+  rect(16, 61, 16, 3, boots)
+
+  const armW = slim ? 3 : 4
+  const rightArmTexW = 4 + armW + 4 + armW
+  // Right Arm (40.., 16..32)
+  rect(40, 16, rightArmTexW, 10, p.tone)
+  rect(40, 26, rightArmTexW, 6, p.skin)
+  rect(44, 16, armW, 4, p.tone) // top
+  rect(44 + armW, 16, armW, 4, p.skin) // bottom
+
+  // Left Arm (32.., 48..64)
+  rect(32, 48, rightArmTexW, 10, p.tone)
+  rect(32, 58, rightArmTexW, 6, p.skin)
+  rect(36, 48, armW, 4, p.tone) // top
+  rect(36 + armW, 48, armW, 4, p.skin) // bottom
+
+  return stripDataUrlPrefix(canvas.toDataURL('image/png'))
+}
 
 function Upload({ title, file, onFile }: { title: string; file: string; onFile: (f?: File) => void }) {
   const ref = useRef<HTMLInputElement>(null)
@@ -40,13 +145,21 @@ function Upload({ title, file, onFile }: { title: string; file: string; onFile: 
       >
         <Icon name="upload" className="text-ice" />
         <strong>{title}</strong>
-        <span className="max-w-full truncate text-muted">{file || 'Drop here or browse files'}</span>
+        <span className="max-w-full truncate text-muted">{file || 'Drop here or browse files (max 64 KB)'}</span>
       </button>
     </div>
   )
 }
 
-export function Studio({ notify, save }: { notify: Notify; save: (look: Look) => void }) {
+export function Studio({
+  accessToken,
+  notify,
+  save,
+}: {
+  accessToken?: string
+  notify: Notify
+  save: (look: Look) => void
+}) {
   const [slim, setSlim] = useState(false)
   const [spin, setSpin] = useState(false)
   const [walk, setWalk] = useState(false)
@@ -54,34 +167,118 @@ export function Studio({ notify, save }: { notify: Notify; save: (look: Look) =>
   const [preset, setPreset] = useState(0)
   const [skin, setSkin] = useState({ name: '', url: '' })
   const [cape, setCape] = useState({ name: '', url: '' })
+  const [saving, setSaving] = useState(false)
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (!accessToken || accessToken === 'dev-offline-preview-token') return
+    let active = true
+    setLoading(true)
+    platformApi
+      .getMySkin(accessToken)
+      .then((res) => {
+        if (!active) return
+        setSlim(res.skin_model === 'slim')
+        if (res.skin_url) {
+          setSkin({ name: 'Saved FPixel skin', url: res.skin_url })
+        }
+        if (res.cape_url) {
+          setCape({ name: 'Saved FPixel cape', url: res.cape_url })
+        }
+      })
+      .catch(() => {
+        // Keep defaults if no skin endpoint is reachable in offline dev
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [accessToken])
 
   function readFile(f: File | undefined, isSkin: boolean) {
     if (!f) return
-    if (!f.name.toLowerCase().endsWith('.png') || f.size > 4_000_000) {
-      notify('Choose a PNG file smaller than 4 MB.')
+    if (!f.name.toLowerCase().endsWith('.png')) {
+      notify('Choose a valid .png image file.')
+      return
+    }
+    if (f.size > MAX_PNG_BYTES) {
+      notify('PNG file must be 64 KB or smaller.')
       return
     }
     const reader = new FileReader()
     reader.onload = () => {
+      const dataUrl = String(reader.result)
       const img = new Image()
       img.onload = () => {
         if (isSkin && (img.width !== 64 || img.height !== 64)) {
           notify('Skin PNG must be exactly 64 × 64 pixels.')
           return
         }
-        ;(isSkin ? setSkin : setCape)({ url: String(reader.result), name: f.name })
+        if (!isSkin && (img.width !== 64 || img.height !== 32)) {
+          notify('Cape PNG must be exactly 64 × 32 pixels.')
+          return
+        }
+        ;(isSkin ? setSkin : setCape)({ url: dataUrl, name: f.name })
         notify(`${f.name} loaded into preview`)
       }
       img.onerror = () => notify('Could not read this PNG.')
-      img.src = String(reader.result)
+      img.src = dataUrl
     }
     reader.readAsDataURL(f)
+  }
+
+  async function handleSave() {
+    save({ preset, slim, skin: skin.url, cape: cape.url })
+    if (!accessToken || accessToken === 'dev-offline-preview-token') {
+      notify('Look saved locally for offline preview.')
+      return
+    }
+
+    setSaving(true)
+    try {
+      const skinBase64 = skin.url
+        ? await urlToRawBase64(skin.url)
+        : renderPresetTo64x64PngBase64(preset, slim)
+      const capeBase64 = cape.url ? await urlToRawBase64(cape.url) : null
+
+      const res = await platformApi.uploadMySkin(accessToken, {
+        skin_png_base64: skinBase64,
+        skin_model: slim ? 'slim' : 'classic',
+        cape_png_base64: capeBase64,
+      })
+
+      if (res.skin_url) {
+        setSkin({ name: skin.name || 'Saved FPixel skin', url: res.skin_url })
+      }
+      if (res.cape_url) {
+        setCape({ name: cape.name || 'Saved FPixel cape', url: res.cape_url })
+      } else {
+        setCape({ name: '', url: '' })
+      }
+      save({
+        preset,
+        slim: res.skin_model === 'slim',
+        skin: res.skin_url || '',
+        cape: res.cape_url || '',
+      })
+      notify('Skin saved to your FPixel account! Restart Minecraft to see it in-game.')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to save skin to your FPixel account.')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
     <div className="grid gap-3 md:grid-cols-[1.1fr_1fr]">
       <section className={`${panel} p-4 sm:p-5`}>
-        <SectionTitle icon="skin" title="Character Preview" detail={slim ? 'SLIM MODEL' : 'CLASSIC MODEL'} />
+        <SectionTitle
+          icon="skin"
+          title="Character Preview"
+          detail={loading ? 'LOADING...' : slim ? 'SLIM MODEL' : 'CLASSIC MODEL'}
+        />
         <div className="recess grid h-[clamp(166px,34dvh,310px)] place-items-center overflow-hidden bg-[#171f2a] bg-[radial-gradient(ellipse_at_center,#31485a,transparent_64%),linear-gradient(#31425255_1px,transparent_1px),linear-gradient(90deg,#31425255_1px,transparent_1px)] bg-size-[auto,24px_24px,24px_24px] [&_svg[role=img]]:h-[clamp(145px,30dvh,222px)]">
           <Doll preset={preset} slim={slim} spin={spin} walk={walk} angle={angle} skin={skin.url} cape={cape.url} />
         </div>
@@ -131,7 +328,7 @@ export function Studio({ notify, save }: { notify: Notify; save: (look: Look) =>
         <SectionTitle icon="upload" title="Skin & Cape Assets" />
         <div className="grid gap-3 sm:grid-cols-2">
           <Upload title="Upload 64×64 Skin PNG" file={skin.name} onFile={(f) => readFile(f, true)} />
-          <Upload title="Upload Cape PNG" file={cape.name} onFile={(f) => readFile(f, false)} />
+          <Upload title="Upload 64×32 Cape PNG" file={cape.name} onFile={(f) => readFile(f, false)} />
         </div>
         <h3 className="mt-5 mb-2 font-bold">Skin Presets</h3>
         <div className="grid grid-cols-3 gap-2">
@@ -152,12 +349,12 @@ export function Studio({ notify, save }: { notify: Notify; save: (look: Look) =>
         </div>
         <button
           className={`${primary} mt-5 w-full`}
+          disabled={saving || loading}
           onClick={() => {
-            save({ preset, slim, skin: skin.url, cape: cape.url })
-            notify('Look saved to the title screen for this session')
+            void handleSave()
           }}
         >
-          Save to FPixel Account
+          {saving ? 'Saving to FPixel Account...' : 'Save to FPixel Account'}
         </button>
       </section>
     </div>

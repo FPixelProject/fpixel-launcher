@@ -32,6 +32,7 @@ export type LaunchParams = {
   fpixelUuid: string
   accessToken: string
   registryUrl?: string
+  platformApiUrl?: string
 }
 
 export function isTauriRuntime(): boolean {
@@ -64,6 +65,7 @@ export async function launchMinecraft(params: LaunchParams): Promise<LaunchResul
       fpixel_uuid: params.fpixelUuid,
       access_token: params.accessToken,
       registry_url: params.registryUrl || null,
+      platform_api_url: params.platformApiUrl || null,
     },
   })
 }
