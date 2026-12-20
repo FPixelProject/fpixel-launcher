@@ -323,7 +323,13 @@ export default function App() {
         accessToken: session.accessToken,
         registryUrl: appConfig.packagesRegistryUrl,
       })
-      notify(`Minecraft ${result.version_id} launched (PID ${result.pid}) → ${result.connect_address}`)
+      if (result.already_running) {
+        notify(
+          `Minecraft is already running (PID ${result.pid}). Connect to ${result.connect_address} in-game (seamless proxy switching coming next).`,
+        )
+      } else {
+        notify(`Minecraft ${result.version_id} launched (PID ${result.pid}) → ${result.connect_address}`)
+      }
     } catch (err) {
       setLaunchingWorld('')
       notify(err instanceof Error ? err.message : 'Failed to launch Minecraft.')

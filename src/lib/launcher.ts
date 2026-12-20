@@ -22,6 +22,7 @@ export type LaunchResult = {
   connect_address: string
   minecraft_dir: string
   instance_dir: string
+  already_running: boolean
 }
 
 export type LaunchParams = {

@@ -82,6 +82,7 @@ pub struct LaunchResult {
     pub connect_address: String,
     pub minecraft_dir: String,
     pub instance_dir: String,
+    pub already_running: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -256,22 +257,27 @@ pub fn rules_allow_platform(rules: &[MojangRule], os_name: &str, arch_name: &str
     allowed
 }
 
-fn sanitize_instance_name(name: &str) -> String {
-    let sanitized: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let trimmed = sanitized.trim_matches('-');
-    if trimmed.is_empty() {
-        "default".to_string()
-    } else {
-        trimmed.to_string()
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+            .unwrap_or(false)
     }
 }
 
@@ -552,6 +558,35 @@ pub async fn launch_minecraft(
         .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
     let mc_dir = app_data_dir.join("minecraft");
     let mc_dir_str = mc_dir.display().to_string();
+    let shared_instance_dir = mc_dir.join("instances").join("fpixel-v3");
+
+    // Prevent launching duplicate Minecraft windows — reuse the single running FPixel v3 client.
+    let existing_pid = state.inner.lock().await.pid;
+    if let Some(pid) = existing_pid {
+        if is_pid_alive(pid) {
+            set_progress(
+                &app,
+                &state,
+                "running",
+                "Already running",
+                &format!("Minecraft is already running (PID {pid}). Target: {connect_address}"),
+                100,
+                &world_name,
+                &connect_address,
+                Some(pid),
+                Some(mc_dir_str.clone()),
+            )
+            .await;
+            return Ok(LaunchResult {
+                pid,
+                version_id: "26.3".to_string(),
+                connect_address,
+                minecraft_dir: mc_dir_str,
+                instance_dir: shared_instance_dir.display().to_string(),
+                already_running: true,
+            });
+        }
+    }
 
     set_progress(
         &app,
@@ -905,7 +940,8 @@ async fn execute_launch(
     )
     .await;
 
-    let instance_dir = mc_dir.join("instances").join(sanitize_instance_name(world_name));
+    // Single unified FPixel v3 instance shared across all worlds and gamemodes
+    let instance_dir = mc_dir.join("instances").join("fpixel-v3");
     let lua_mods_dir = instance_dir.join("mods").join("lua");
     let natives_dir = version_dir.join("natives");
     tokio::fs::create_dir_all(&lua_mods_dir)
@@ -1019,6 +1055,7 @@ async fn execute_launch(
         connect_address: connect_address.to_string(),
         minecraft_dir: mc_dir.display().to_string(),
         instance_dir: instance_dir.display().to_string(),
+        already_running: false,
     })
 }
 
