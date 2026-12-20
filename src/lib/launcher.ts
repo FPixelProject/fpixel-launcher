@@ -28,6 +28,7 @@ export type LaunchResult = {
 export type LaunchParams = {
   worldName: string
   connectAddress: string
+  readinessAddress?: string
   username: string
   fpixelUuid: string
   accessToken: string
@@ -61,6 +62,7 @@ export async function launchMinecraft(params: LaunchParams): Promise<LaunchResul
     request: {
       world_name: params.worldName,
       connect_address: params.connectAddress,
+      readiness_address: params.readinessAddress || null,
       username: params.username,
       fpixel_uuid: params.fpixelUuid,
       access_token: params.accessToken,

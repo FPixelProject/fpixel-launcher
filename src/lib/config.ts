@@ -272,6 +272,8 @@ export const platformApi = {
   async startCloudWorld(accessToken: string, worldId: string): Promise<{
     world: CloudWorldApi
     engine_synced: boolean
+    proxy_address?: string | null
+    proxy_transferred?: boolean
   }> {
     return requestPlatformJson(`/cloud-worlds/${encodeURIComponent(worldId)}/start`, {
       method: 'POST',

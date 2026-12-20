@@ -72,6 +72,7 @@ pub struct LauncherState {
 pub struct LaunchRequest {
     pub world_name: String,
     pub connect_address: String,
+    pub readiness_address: Option<String>,
     pub username: String,
     pub fpixel_uuid: String,
     pub access_token: String,
@@ -1038,7 +1039,21 @@ async fn execute_launch(
     )
     .await;
 
-    wait_for_minecraft_server(connect_address, 45).await?;
+    let readiness_address = request
+        .readiness_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(backend_addr) = readiness_address {
+        if backend_addr != connect_address {
+            wait_for_minecraft_server(backend_addr, 60).await?;
+            wait_for_minecraft_server(connect_address, 15).await?;
+        } else {
+            wait_for_minecraft_server(connect_address, 45).await?;
+        }
+    } else {
+        wait_for_minecraft_server(connect_address, 45).await?;
+    }
 
     set_progress(
         app,

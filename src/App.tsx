@@ -228,6 +228,8 @@ export default function App() {
     setLaunchingWorld(target.name)
 
     let connectAddress: string | null = null
+    let proxyAddress: string | null = null
+    let proxyTransferred = false
 
     if (session.profile.isOfflinePreview || !target.worldId) {
       setLaunchingWorld('')
@@ -256,6 +258,8 @@ export default function App() {
     try {
       const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
       connectAddress = res.world.connect_address
+      proxyAddress = res.proxy_address ?? null
+      proxyTransferred = res.proxy_transferred === true
       const sleepMin = Math.max(1, Math.round((res.world.idle_sleep_seconds ?? idleSleep) / 60))
       setWorlds((prev) =>
         prev.map((w) =>
@@ -302,7 +306,22 @@ export default function App() {
       return
     }
 
-    if (!connectAddress) {
+    if (proxyTransferred) {
+      setLaunchProgress({
+        status: 'running',
+        stage: 'Switched in-game',
+        message: `Moved directly to ${target.name} via FPixel Proxy`,
+        progress: 100,
+        world_name: target.name,
+        connect_address: proxyAddress || connectAddress || '',
+      })
+      setLaunchingWorld('')
+      notify(`Switched in-game to ${target.name} via FPixel Proxy — no restart needed!`)
+      return
+    }
+
+    const launchConnectAddress = proxyAddress || connectAddress
+    if (!launchConnectAddress) {
       setLaunchingWorld('')
       notify(`${target.name} started, but no connect address was returned.`)
       return
@@ -310,14 +329,15 @@ export default function App() {
 
     if (!isTauriRuntime()) {
       setLaunchingWorld('')
-      notify(`${target.name} is online at ${connectAddress} (launching requires the desktop app).`)
+      notify(`${target.name} is online at ${launchConnectAddress} (launching requires the desktop app).`)
       return
     }
 
     try {
       const result = await launchMinecraft({
         worldName: target.name,
-        connectAddress,
+        connectAddress: launchConnectAddress,
+        readinessAddress: connectAddress || undefined,
         username: user.username,
         fpixelUuid: user.fpixel_uuid,
         accessToken: session.accessToken,
@@ -326,7 +346,7 @@ export default function App() {
       })
       if (result.already_running) {
         notify(
-          `Minecraft is already running (PID ${result.pid}). Connect to ${result.connect_address} in-game (seamless proxy switching coming next).`,
+          `Minecraft is already running (PID ${result.pid}). Use /world in-game to switch to ${target.name}.`,
         )
       } else {
         notify(`Minecraft ${result.version_id} launched (PID ${result.pid}) → ${result.connect_address}`)
