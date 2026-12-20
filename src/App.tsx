@@ -227,81 +227,79 @@ export default function App() {
     setFriends(false)
     setLaunchingWorld(target.name)
 
-    let connectAddress = target.status === 'ACTIVE' ? target.connectAddress ?? null : null
-    let startedWorld = false
+    let connectAddress: string | null = null
 
-    if (!connectAddress) {
-      if (session.profile.isOfflinePreview || !target.worldId) {
-        setLaunchingWorld('')
-        notify(`Sign in with a live platform-core connection to start ${target.name}.`)
-        return
-      }
-      startedWorld = true
-      const maxPlayers = target.maxPlayers ?? 8
-      const idleSleep = target.idleSleepSeconds ?? 300
+    if session.profile.isOfflinePreview || !target.worldId {
+      setLaunchingWorld('')
+      notify(`Sign in with a live platform-core connection to start ${target.name}.`)
+      return
+    }
+
+    const maxPlayers = target.maxPlayers ?? 8
+    const idleSleep = target.idleSleepSeconds ?? 300
+    const wasSleeping = target.status !== 'ACTIVE'
+    setWorlds((prev) =>
+      prev.map((w) =>
+        (w.worldId || w.name) === key
+          ? { ...w, status: 'STARTING', info: 'Ensuring cloud world container is running...' }
+          : w,
+      ),
+    )
+    setLaunchProgress({
+      status: 'launching',
+      stage: wasSleeping ? 'Waking Cloud World' : 'Checking Cloud World',
+      message: `Ensuring container for ${target.name} is running...`,
+      progress: 2,
+      world_name: target.name,
+      connect_address: '',
+    })
+    try {
+      const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
+      connectAddress = res.world.connect_address
+      const sleepMin = Math.max(1, Math.round((res.world.idle_sleep_seconds ?? idleSleep) / 60))
       setWorlds((prev) =>
         prev.map((w) =>
           (w.worldId || w.name) === key
-            ? { ...w, status: 'STARTING', info: 'Waking up cloud instance...' }
+            ? {
+                ...w,
+                status: res.world.state.toUpperCase(),
+                info:
+                  res.world.state === 'sleeping'
+                    ? `Max ${res.world.max_players} players · Auto-sleep ${sleepMin}m`
+                    : `Online · Max ${res.world.max_players ?? maxPlayers} players`,
+                connectHost: res.world.connect_host,
+                connectPort: res.world.connect_port,
+                connectAddress: res.world.connect_address,
+                owner: res.world.owner,
+                members: res.world.members,
+              }
             : w,
         ),
       )
+    } catch (err) {
+      setWorlds((prev) =>
+        prev.map((w) =>
+          (w.worldId || w.name) === key
+            ? {
+                ...w,
+                status: 'SLEEPING',
+                info: `Max ${maxPlayers} players · Auto-sleep ${Math.max(1, Math.round(idleSleep / 60))}m`,
+              }
+            : w,
+        ),
+      )
+      const msg = err instanceof Error ? err.message : `Failed to start ${target.name}.`
       setLaunchProgress({
-        status: 'launching',
-        stage: 'Waking Cloud World',
-        message: `Starting container for ${target.name}...`,
-        progress: 2,
+        status: 'error',
+        stage: 'Start failed',
+        message: msg,
+        progress: 0,
         world_name: target.name,
         connect_address: '',
       })
-      try {
-        const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
-        connectAddress = res.world.connect_address
-        const sleepMin = Math.max(1, Math.round((res.world.idle_sleep_seconds ?? idleSleep) / 60))
-        setWorlds((prev) =>
-          prev.map((w) =>
-            (w.worldId || w.name) === key
-              ? {
-                  ...w,
-                  status: res.world.state.toUpperCase(),
-                  info:
-                    res.world.state === 'sleeping'
-                      ? `Max ${res.world.max_players} players · Auto-sleep ${sleepMin}m`
-                      : `Online · Max ${res.world.max_players ?? maxPlayers} players`,
-                  connectHost: res.world.connect_host,
-                  connectPort: res.world.connect_port,
-                  connectAddress: res.world.connect_address,
-                  owner: res.world.owner,
-                  members: res.world.members,
-                }
-              : w,
-          ),
-        )
-      } catch (err) {
-        setWorlds((prev) =>
-          prev.map((w) =>
-            (w.worldId || w.name) === key
-              ? {
-                  ...w,
-                  status: 'SLEEPING',
-                  info: `Max ${maxPlayers} players · Auto-sleep ${Math.max(1, Math.round(idleSleep / 60))}m`,
-                }
-              : w,
-          ),
-        )
-        const msg = err instanceof Error ? err.message : `Failed to start ${target.name}.`
-        setLaunchProgress({
-          status: 'error',
-          stage: 'Start failed',
-          message: msg,
-          progress: 0,
-          world_name: target.name,
-          connect_address: '',
-        })
-        setLaunchingWorld('')
-        notify(msg)
-        return
-      }
+      setLaunchingWorld('')
+      notify(msg)
+      return
     }
 
     if (!connectAddress) {
@@ -312,11 +310,7 @@ export default function App() {
 
     if (!isTauriRuntime()) {
       setLaunchingWorld('')
-      notify(
-        startedWorld
-          ? `${target.name} is online at ${connectAddress} (launching requires the desktop app).`
-          : `Launching Minecraft is only supported in the desktop app (${connectAddress}).`,
-      )
+      notify(`${target.name} is online at ${connectAddress} (launching requires the desktop app).`)
       return
     }
 

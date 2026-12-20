@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::Mutex;
+use tokio::time::{Duration, Instant};
 
 const DEFAULT_REGISTRY_URL: &str =
     "https://raw.githubusercontent.com/FPixelProject/fpixel-packages-registry/main/registry.json";
@@ -421,6 +424,72 @@ pub fn build_launch_args(
         args.push(connect_address.trim().to_string());
     }
     args
+}
+
+fn encode_varint(mut value: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5);
+    loop {
+        let mut byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if value == 0 {
+            break;
+        }
+    }
+    out
+}
+
+fn build_slp_ping_packet(connect_address: &str) -> Vec<u8> {
+    let (host, port) = match connect_address.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().unwrap_or(25565)),
+        None => (connect_address, 25565),
+    };
+    let host_bytes = host.as_bytes();
+    let mut hs_body = Vec::new();
+    hs_body.extend(encode_varint(0x00));
+    hs_body.extend(encode_varint(777));
+    hs_body.extend(encode_varint(host_bytes.len() as u32));
+    hs_body.extend_from_slice(host_bytes);
+    hs_body.extend_from_slice(&port.to_be_bytes());
+    hs_body.extend(encode_varint(1));
+
+    let mut packet = Vec::new();
+    packet.extend(encode_varint(hs_body.len() as u32));
+    packet.extend(hs_body);
+    // Status request packet: length=1, id=0x00
+    packet.push(0x01);
+    packet.push(0x00);
+    packet
+}
+
+async fn wait_for_minecraft_server(connect_address: &str, timeout_secs: u64) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let ping = build_slp_ping_packet(connect_address);
+
+    while Instant::now() < deadline {
+        if let Ok(Ok(mut stream)) =
+            tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(connect_address)).await
+        {
+            if stream.write_all(&ping).await.is_ok() {
+                let mut buf = [0u8; 64];
+                if let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await
+                {
+                    if n > 0 {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    Err(format!(
+        "Timed out waiting for Minecraft server at {connect_address} to become ready ({timeout_secs}s)."
+    ))
 }
 
 async fn run_java_check() -> JavaInfo {
@@ -871,6 +940,22 @@ async fn execute_launch(
                 .map_err(|e| format!("Failed writing bootstrap.lua: {e}"))?;
         }
     }
+
+    set_progress(
+        app,
+        state,
+        "launching",
+        "Waiting for server",
+        &format!("Waiting for Minecraft server at {connect_address} to finish booting..."),
+        90,
+        world_name,
+        connect_address,
+        None,
+        None,
+    )
+    .await;
+
+    wait_for_minecraft_server(connect_address, 45).await?;
 
     set_progress(
         app,
