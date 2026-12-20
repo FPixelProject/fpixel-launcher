@@ -5,6 +5,7 @@ import { button, field, panel, primary } from '../../lib/styles'
 import type { AuthSession } from '../../lib/types'
 import { Icon } from '../ui/Icon'
 import { Online } from '../ui/Online'
+import { WindowControls } from '../ui/WindowControls'
 
 export function LoginScreen({
   onAuthenticated,
@@ -50,8 +51,11 @@ export function LoginScreen({
       />
       <div className="absolute inset-0 -z-10 bg-[linear-gradient(110deg,#0b1119f2_0%,#0c131de0_48%,#0a1019eb_100%)]" />
 
-      <header className="flex shrink-0 items-center justify-between border-b border-edge bg-[#19191ee8] px-4 py-2.5 sm:px-6">
-        <div className="flex items-center gap-2.5">
+      <header
+        data-tauri-drag-region
+        className="flex shrink-0 items-center justify-between border-b border-edge bg-[#19191ee8] px-4 py-2 sm:px-6"
+      >
+        <div className="pointer-events-none flex items-center gap-2.5">
           <div className="bevel grid size-9 place-items-center bg-[#153449] text-ice">
             <Icon name="cube" size={22} />
           </div>
@@ -59,7 +63,10 @@ export function LoginScreen({
             FPixel<span className="ml-1.5 font-mono text-sm text-ice">v3</span>
           </span>
         </div>
-        <Online />
+        <div className="flex items-center gap-2">
+          <Online />
+          <WindowControls />
+        </div>
       </header>
 
       <main className="grid min-h-0 flex-1 place-items-center overflow-y-auto p-4">

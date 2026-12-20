@@ -1,92 +1,270 @@
-import { offlineFriends, onlineFriends } from '../../lib/data'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { platformApi } from '../../lib/config'
 import { button, field, primary } from '../../lib/styles'
-import type { Recent } from '../../lib/types'
+import type { FriendEntry, Notify } from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
 import { Icon } from '../ui/Icon'
 
-export function Friends({
-  added,
-  add,
-  invited,
-  invite,
-  play,
-}: {
-  added: string[]
-  add: (n: string) => void
-  invited: string[]
-  invite: (n: string) => void
-  play: (r: Recent) => void
-}) {
+function formatPlayerName(entry: FriendEntry): string {
+  const base = entry.username || `${entry.fpixel_uuid.slice(0, 8)}...`
+  return entry.migrated ? base : `${base} (Old)`
+}
+
+function PlayerBadge({ entry }: { entry: FriendEntry }) {
   return (
-    <>
+    <div className="flex min-w-0 flex-1 items-center gap-2">
+      <Avatar index={0} size={26} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate font-bold text-white" title={entry.fpixel_uuid}>
+            {formatPlayerName(entry)}
+          </span>
+          {entry.rank_id && (
+            <span className="shrink-0 border border-[#72532b] bg-[#322719] px-1.5 py-0.5 font-mono text-[10px] font-bold text-gold">
+              {entry.rank_id.toUpperCase()}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function Friends({
+  accessToken,
+  notify,
+  onCountsChange,
+}: {
+  accessToken?: string
+  notify: Notify
+  onCountsChange?: (counts: { friends: number; incoming: number }) => void
+}) {
+  const [friends, setFriends] = useState<FriendEntry[]>([])
+  const [incoming, setIncoming] = useState<FriendEntry[]>([])
+  const [outgoing, setOutgoing] = useState<FriendEntry[]>([])
+  const [loading, setLoading] = useState(false)
+  const [busyId, setBusyId] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const isLiveToken = Boolean(accessToken && accessToken !== 'dev-offline-preview-token')
+  const notifyRef = useRef(notify)
+  const onCountsChangeRef = useRef(onCountsChange)
+  notifyRef.current = notify
+  onCountsChangeRef.current = onCountsChange
+
+  const refresh = useCallback(async () => {
+    if (!isLiveToken || !accessToken) {
+      setFriends([])
+      setIncoming([])
+      setOutgoing([])
+      onCountsChangeRef.current?.({ friends: 0, incoming: 0 })
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    try {
+      const data = await platformApi.getFriends(accessToken)
+      setFriends(data.friends)
+      setIncoming(data.incoming)
+      setOutgoing(data.outgoing)
+      onCountsChangeRef.current?.({ friends: data.friends.length, incoming: data.incoming.length })
+    } catch (err) {
+      notifyRef.current(err instanceof Error ? err.message : 'Failed to load friends list.')
+    } finally {
+      setLoading(false)
+    }
+  }, [accessToken, isLiveToken])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  async function handleAccept(entry: FriendEntry) {
+    if (!accessToken) return
+    setBusyId(entry.id)
+    try {
+      await platformApi.acceptFriendRequest(accessToken, entry.id)
+      notify(`Accepted friend request from ${formatPlayerName(entry)}`)
+      await refresh()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to accept request.')
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  async function handleDecline(entry: FriendEntry, isCancel: boolean) {
+    if (!accessToken) return
+    setBusyId(entry.id)
+    try {
+      await platformApi.declineFriendRequest(accessToken, entry.id)
+      notify(
+        isCancel
+          ? `Cancelled request to ${formatPlayerName(entry)}`
+          : `Declined request from ${formatPlayerName(entry)}`,
+      )
+      await refresh()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update request.')
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  async function handleRemove(entry: FriendEntry) {
+    if (!accessToken) return
+    setBusyId(entry.fpixel_uuid)
+    try {
+      await platformApi.removeFriend(accessToken, entry.fpixel_uuid)
+      notify(`Removed ${formatPlayerName(entry)} from friends`)
+      await refresh()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to remove friend.')
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  return (
+    <div className="grid gap-4">
       <form
-        className="mb-4 flex gap-2"
-        onSubmit={(e) => {
+        className="flex gap-2"
+        onSubmit={async (e) => {
           e.preventDefault()
+          if (!isLiveToken || !accessToken || submitting) return
           const form = e.currentTarget
-          const name = String(new FormData(form).get('friend')).trim()
-          if (name) {
-            add(name)
+          const identifier = String(new FormData(form).get('friend') || '').trim()
+          if (!identifier) return
+          setSubmitting(true)
+          try {
+            const res = await platformApi.sendFriendRequest(accessToken, identifier)
             form.reset()
+            if (res.accepted) {
+              notify(`You are now friends with ${formatPlayerName(res.request)}`)
+            } else {
+              notify(`Friend request sent to ${formatPlayerName(res.request)}`)
+            }
+            await refresh()
+          } catch (err) {
+            notify(err instanceof Error ? err.message : 'Could not send friend request.')
+          } finally {
+            setSubmitting(false)
           }
         }}
       >
         <input
           className={`${field} flex-1`}
-          aria-label="Friend username"
+          aria-label="Friend username or UUID"
           name="friend"
-          placeholder="Player username"
-          maxLength={24}
+          placeholder="Username or FPixel UUID"
+          maxLength={40}
+          disabled={!isLiveToken || submitting}
           required
         />
-        <button className={primary}>
+        <button className={primary} disabled={!isLiveToken || submitting}>
           <Icon name="plus" size={14} />
-          Add Friend
+          {submitting ? 'Sending...' : 'Send Request'}
         </button>
       </form>
 
-      <h3 className="mb-2 flex items-center gap-2 font-bold">
-        <span className="size-2 bg-online" />
-        Online Friends <span className="font-mono text-xs text-muted">{onlineFriends.length}</span>
-      </h3>
-      <div className="grid gap-2">
-        {onlineFriends.map((f, i) => (
-          <div className="recess bg-slot p-2" key={f.name}>
-            <div className="mb-2 flex items-center gap-2">
-              <Avatar index={i + 1} />
-              <div>
-                <strong>{f.name}</strong>
-                <p className="text-sm text-muted">{f.activity}</p>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button className={button} onClick={() => play({ name: f.game, art: f.art, mode: f.mode, time: Date.now() })}>
-                <Icon name="play" size={14} className="text-ice" />
-                Join
-              </button>
-              <button className={button} disabled={invited.includes(f.name)} onClick={() => invite(f.name)}>
-                {invited.includes(f.name) ? 'Invite staged' : 'Invite to Party'}
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
+      {!isLiveToken ? (
+        <p className="recess bg-slot p-3 text-sm text-muted">
+          Sign in with a live platform-core connection to manage friends and requests.
+        </p>
+      ) : loading && friends.length === 0 && incoming.length === 0 && outgoing.length === 0 ? (
+        <p className="recess bg-slot p-3 text-sm text-muted">Loading friends...</p>
+      ) : (
+        <>
+          <section aria-label="Incoming Requests">
+            <h3 className="mb-2 flex items-center gap-2 font-bold">
+              <span className={`size-2 ${incoming.length > 0 ? 'bg-gold' : 'bg-muted'}`} />
+              Incoming Requests <span className="font-mono text-xs text-muted">{incoming.length}</span>
+            </h3>
+            {incoming.length > 0 ? (
+              <ul className="grid gap-1.5">
+                {incoming.map((entry) => (
+                  <li key={entry.id} className="recess grid gap-2 bg-slot p-2.5">
+                    <PlayerBadge entry={entry} />
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        className={`${primary} min-h-9 text-xs`}
+                        disabled={busyId === entry.id}
+                        onClick={() => void handleAccept(entry)}
+                      >
+                        Accept
+                      </button>
+                      <button
+                        className={`${button} min-h-9 text-xs`}
+                        disabled={busyId === entry.id}
+                        onClick={() => void handleDecline(entry, false)}
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="recess bg-slot p-3 text-sm text-muted">No incoming requests.</p>
+            )}
+          </section>
 
-      <h3 className="mt-4 mb-2 font-bold">
-        Offline Friends <span className="font-mono text-xs text-muted">{offlineFriends.length + added.length}</span>
-      </h3>
-      <ul className="grid gap-1">
-        {[...offlineFriends, ...added].map((n, i) => (
-          <li key={n} className="flex items-center gap-2 border border-edge bg-slot p-2 text-sm">
-            <Avatar index={i + 1} size={24} />
-            <span className="flex-1">{n}</span>
-            <span className="text-muted">Offline</span>
-          </li>
-        ))}
-      </ul>
-      <p className="mt-3 text-sm text-muted">
-        Friends you add are stored in this browser. Presence, joins, and invites are simulated.
-      </p>
-    </>
+          <section aria-label="Friends">
+            <h3 className="mb-2 flex items-center gap-2 font-bold">
+              <span className={`size-2 ${friends.length > 0 ? 'bg-online' : 'bg-muted'}`} />
+              Friends <span className="font-mono text-xs text-muted">{friends.length}</span>
+            </h3>
+            {friends.length > 0 ? (
+              <ul className="grid gap-1.5">
+                {friends.map((entry) => (
+                  <li
+                    key={entry.fpixel_uuid}
+                    className="flex items-center justify-between gap-2 border border-edge bg-slot p-2 text-sm"
+                  >
+                    <PlayerBadge entry={entry} />
+                    <button
+                      className={`${button} min-h-9 shrink-0 px-2.5! text-xs hover:text-[#ffb5b8]`}
+                      disabled={busyId === entry.fpixel_uuid}
+                      onClick={() => void handleRemove(entry)}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="recess bg-slot p-3 text-sm text-muted">No friends yet.</p>
+            )}
+          </section>
+
+          <section aria-label="Sent Requests">
+            <h3 className="mb-2 flex items-center gap-2 font-bold">
+              Sent Requests <span className="font-mono text-xs text-muted">{outgoing.length}</span>
+            </h3>
+            {outgoing.length > 0 ? (
+              <ul className="grid gap-1.5">
+                {outgoing.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className="flex items-center justify-between gap-2 border border-edge bg-slot p-2 text-sm"
+                  >
+                    <PlayerBadge entry={entry} />
+                    <button
+                      className={`${button} min-h-9 shrink-0 px-2.5! text-xs`}
+                      disabled={busyId === entry.id}
+                      onClick={() => void handleDecline(entry, true)}
+                    >
+                      Cancel
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="recess bg-slot p-3 text-sm text-muted">No sent requests.</p>
+            )}
+          </section>
+        </>
+      )}
+    </div>
   )
 }

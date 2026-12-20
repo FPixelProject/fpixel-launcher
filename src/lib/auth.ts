@@ -1,7 +1,24 @@
-import { platformApi } from './config'
+import { platformApi, type ProfileSummaryResponse } from './config'
 import type { AuthProfile, AuthSession } from './types'
 
 const SESSION_STORAGE_KEY = 'fpixel-auth-session-v1'
+
+function mergeProfile(base: AuthProfile, remote: ProfileSummaryResponse): AuthProfile {
+  const rank = remote.rank_id ? remote.rank_id.toUpperCase() : null
+  return {
+    ...base,
+    fpixel_uuid: remote.fpixel_uuid || base.fpixel_uuid,
+    username: remote.username || base.username,
+    email: remote.email ?? base.email,
+    rank,
+    rankWeight: typeof remote.rank_weight === 'number' ? remote.rank_weight : null,
+    coins: typeof remote.coins === 'number' ? remote.coins : base.coins,
+    level: typeof remote.level === 'number' ? remote.level : base.level,
+    experience: typeof remote.experience === 'number' ? remote.experience : base.experience,
+    stats: remote.stats && typeof remote.stats === 'object' ? remote.stats : base.stats,
+    isOfflinePreview: false,
+  }
+}
 
 export function loadStoredSession(): AuthSession | null {
   try {
@@ -29,8 +46,12 @@ export function loadStoredSession(): AuthSession | null {
         fpixel_uuid: parsed.profile.fpixel_uuid,
         username: parsed.profile.username,
         email: parsed.profile.email || '',
-        rank: parsed.profile.rank || 'PLAYER',
+        rank: typeof parsed.profile.rank === 'string' && parsed.profile.rank ? parsed.profile.rank : null,
+        rankWeight: typeof parsed.profile.rankWeight === 'number' ? parsed.profile.rankWeight : null,
         coins: typeof parsed.profile.coins === 'number' ? parsed.profile.coins : 0,
+        level: typeof parsed.profile.level === 'number' ? parsed.profile.level : undefined,
+        experience: typeof parsed.profile.experience === 'number' ? parsed.profile.experience : undefined,
+        stats: parsed.profile.stats && typeof parsed.profile.stats === 'object' ? parsed.profile.stats : undefined,
         isOfflinePreview: Boolean(parsed.profile.isOfflinePreview),
       },
       accessToken: parsed.accessToken,
@@ -62,10 +83,10 @@ export function createDevOfflineSession(): AuthSession {
   const session: AuthSession = {
     profile: {
       fpixel_uuid: '00000000-0000-4000-8000-000000000001',
-      username: 'Jay_V0',
-      email: 'jay@fpixel.local',
-      rank: 'OWNER',
-      coins: 9730,
+      username: 'Offline Dev',
+      email: '',
+      rank: null,
+      coins: 0,
       isOfflinePreview: true,
     },
     accessToken: 'dev-offline-preview-token',
@@ -80,26 +101,16 @@ export async function loginWithCredentials(identifier: string, password: string)
   const result = await platformApi.login(identifier, password)
   const extraProfile = await platformApi.getOptionalProfile(result.session.access_token)
 
-  const rank =
-    extraProfile?.rank ||
-    extraProfile?.rank_id ||
-    result.account.rank ||
-    'PLAYER'
-  const coins =
-    typeof extraProfile?.coins === 'number'
-      ? extraProfile.coins
-      : typeof result.account.coins === 'number'
-        ? result.account.coins
-        : 0
-
-  const profile: AuthProfile = {
+  const baseProfile: AuthProfile = {
     fpixel_uuid: result.account.fpixel_uuid,
     username: result.account.username,
     email: result.account.email,
-    rank: rank.toUpperCase(),
-    coins,
+    rank: result.account.rank ? result.account.rank.toUpperCase() : null,
+    coins: typeof result.account.coins === 'number' ? result.account.coins : 0,
     isOfflinePreview: false,
   }
+
+  const profile = extraProfile ? mergeProfile(baseProfile, extraProfile) : baseProfile
 
   const session: AuthSession = {
     profile,
@@ -110,4 +121,20 @@ export async function loginWithCredentials(identifier: string, password: string)
 
   saveStoredSession(session)
   return session
+}
+
+export async function refreshStoredProfile(session: AuthSession): Promise<AuthSession> {
+  if (session.profile.isOfflinePreview || !session.accessToken) {
+    return session
+  }
+  const remote = await platformApi.getOptionalProfile(session.accessToken)
+  if (!remote) {
+    return session
+  }
+  const next: AuthSession = {
+    ...session,
+    profile: mergeProfile(session.profile, remote),
+  }
+  saveStoredSession(next)
+  return next
 }

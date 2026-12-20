@@ -40,6 +40,7 @@ export const appConfig = {
     DEFAULT_STAGING_ENGINE_WS_URL,
     'VITE_ENGINE_WS_URL',
   ),
+  packagesRegistryUrl: (import.meta.env.VITE_PACKAGES_REGISTRY_URL || '').trim(),
 }
 
 export function detectPlatformOs(): PlatformOs {
@@ -101,23 +102,94 @@ export type LoginApiResponse = {
 }
 
 export type ProfileSummaryResponse = {
-  fpixel_uuid?: string
-  username?: string
-  rank?: string
-  rank_id?: string
-  coins?: number
+  fpixel_uuid: string
+  username: string
+  email: string
+  created_at: string
+  rank_id: string | null
+  rank_weight: number | null
+  coins: number
+  level: number
+  experience: number
+  stats: Record<string, Record<string, number>>
+}
+
+export type CloudWorldOwnerApi = {
+  fpixel_uuid: string
+  username: string | null
+  rank_id: string | null
+  rank_weight: number | null
+  migrated: boolean
+}
+
+export type CloudWorldMemberApi = CloudWorldOwnerApi & {
+  role: string
+}
+
+export type CloudWorldApi = {
+  world_id: string
+  owner_fpixel_uuid: string
+  owner: CloudWorldOwnerApi
+  name: string
+  description: string | null
+  template_id: string
+  state: 'sleeping' | 'starting' | 'active' | 'saving'
+  max_players: number
+  idle_sleep_seconds: number
+  members: CloudWorldMemberApi[]
+  storage_size_bytes: number
+  connect_host: string | null
+  connect_port: number | null
+  connect_address: string | null
+  container_id: string | null
+  last_active_at: string
+  created_at: string
+}
+
+export type MinigameMapApi = {
+  map_id: string
+  owner_fpixel_uuid: string
+  name: string
+  gamemode: string
+  min_players: number
+  max_players: number
+  status: 'draft' | 'in_review' | 'approved' | 'rejected'
+  markers: Record<string, number>
+  created_at: string
+  updated_at: string
+}
+
+export type FriendEntryApi = {
+  id: string
+  fpixel_uuid: string
+  username: string | null
+  rank_id: string | null
+  rank_weight: number | null
+  migrated: boolean
+  status: 'pending' | 'accepted' | 'declined'
+  created_at: string
+  updated_at: string
+}
+
+export type FriendsListApiResponse = {
+  friends: FriendEntryApi[]
+  incoming: FriendEntryApi[]
+  outgoing: FriendEntryApi[]
 }
 
 async function requestPlatformJson<T>(path: string, init: RequestInit): Promise<T> {
   const url = `${appConfig.platformApiUrl.replace(/\/+$/, '')}${path}`
   let response: Response
   try {
+    const headers: Record<string, string> = {
+      ...(init.headers as Record<string, string> | undefined),
+    }
+    if (init.body !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+      headers['Content-Type'] = 'application/json'
+    }
     response = await fetch(url, {
       ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(init.headers || {}),
-      },
+      headers,
     })
   } catch (err) {
     if (err instanceof TypeError) {
@@ -176,6 +248,158 @@ export const platformApi = {
         os: detectPlatformOs(),
       }),
     })
+  },
+
+  async getCloudWorlds(accessToken: string): Promise<{ worlds: CloudWorldApi[] }> {
+    return requestPlatformJson('/cloud-worlds', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    })
+  },
+
+  async startCloudWorld(accessToken: string, worldId: string): Promise<{
+    world: CloudWorldApi
+    engine_synced: boolean
+  }> {
+    return requestPlatformJson(`/cloud-worlds/${encodeURIComponent(worldId)}/start`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
+    })
+  },
+
+  async sleepCloudWorld(accessToken: string, worldId: string): Promise<{
+    world: CloudWorldApi
+  }> {
+    return requestPlatformJson(`/cloud-worlds/${encodeURIComponent(worldId)}/sleep`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
+    })
+  },
+
+  async updateCloudWorld(
+    accessToken: string,
+    worldId: string,
+    payload: { name?: string; description?: string | null; max_players?: number; idle_sleep_seconds?: number },
+  ): Promise<{ world: CloudWorldApi }> {
+    return requestPlatformJson(`/cloud-worlds/${encodeURIComponent(worldId)}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  async getMaps(accessToken: string, gamemode?: string): Promise<{ maps: MinigameMapApi[] }> {
+    const query = gamemode ? `?gamemode=${encodeURIComponent(gamemode)}` : ''
+    return requestPlatformJson(`/maps${query}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    })
+  },
+
+  async createMap(
+    accessToken: string,
+    payload: { name: string; gamemode: string; min_players: number; max_players: number; markers?: Record<string, number> },
+  ): Promise<{ map: MinigameMapApi }> {
+    return requestPlatformJson('/maps', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  async startMapSession(accessToken: string, mapId: string): Promise<{ map: MinigameMapApi; session_status: string }> {
+    return requestPlatformJson(`/maps/${encodeURIComponent(mapId)}/start`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
+    })
+  },
+
+  async submitMapForReview(accessToken: string, mapId: string): Promise<{ map: MinigameMapApi }> {
+    return requestPlatformJson(`/maps/${encodeURIComponent(mapId)}/submit-review`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
+    })
+  },
+
+  async getFriends(accessToken: string): Promise<FriendsListApiResponse> {
+    return requestPlatformJson('/friends', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    })
+  },
+
+  async sendFriendRequest(
+    accessToken: string,
+    identifier: string,
+  ): Promise<{ request: FriendEntryApi; accepted: boolean }> {
+    return requestPlatformJson('/friends/request', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ identifier: identifier.trim() }),
+    })
+  },
+
+  async acceptFriendRequest(accessToken: string, requestId: string): Promise<{ friend: FriendEntryApi }> {
+    return requestPlatformJson(`/friends/${encodeURIComponent(requestId)}/accept`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
+    })
+  },
+
+  async declineFriendRequest(accessToken: string, requestId: string): Promise<{ id: string; status: string }> {
+    return requestPlatformJson(`/friends/${encodeURIComponent(requestId)}/decline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
+    })
+  },
+
+  async removeFriend(accessToken: string, friendUuid: string): Promise<{ removed: boolean; friend_uuid: string }> {
+    return requestPlatformJson(`/friends/${encodeURIComponent(friendUuid)}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    })
+  },
+
+  async getHealth(): Promise<boolean> {
+    try {
+      const url = `${appConfig.platformApiUrl.replace(/\/+$/, '')}/health`
+      const response = await fetch(url, { method: 'GET' })
+      return response.ok
+    } catch {
+      return false
+    }
   },
 
   async getOptionalProfile(accessToken: string): Promise<ProfileSummaryResponse | null> {

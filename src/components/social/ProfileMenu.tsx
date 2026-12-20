@@ -71,9 +71,11 @@ export function ProfileMenu({
             />
           </span>
           <span className="hidden max-w-[68px] truncate text-xs font-bold md:block">{user.username}</span>
-          <span className="hidden border border-[#72532b] bg-[#322719] px-1 font-mono text-xs font-bold text-gold md:block">
-            {user.rank}
-          </span>
+          {user.rank && (
+            <span className="hidden border border-[#72532b] bg-[#322719] px-1 font-mono text-xs font-bold text-gold md:block">
+              {user.rank}
+            </span>
+          )}
         </button>
 
         {profile && (
@@ -87,9 +89,11 @@ export function ProfileMenu({
             <div className="mb-1 border-b border-edge pb-2">
               <strong className="flex items-center justify-between gap-2">
                 <span className="truncate">{user.username}</span>
-                <span className="border border-[#72532b] bg-[#322719] px-1 font-mono text-xs text-gold">
-                  {user.rank}
-                </span>
+                {user.rank && (
+                  <span className="border border-[#72532b] bg-[#322719] px-1 font-mono text-xs text-gold">
+                    {user.rank}
+                  </span>
+                )}
               </strong>
               <div className="text-sm text-muted">
                 {fmt(user.coins)} Coins{user.isOfflinePreview ? ' · Offline DEV' : ''}
@@ -154,13 +158,21 @@ export function ProfileMenu({
               <div className="flex items-center gap-2">
                 <Avatar />
                 <strong className="text-base">{user.username}</strong>
-                <span className="border border-[#72532b] bg-[#322719] px-1.5 py-0.5 font-mono text-xs font-bold text-gold">
-                  {user.rank}
-                </span>
+                {user.rank && (
+                  <span className="border border-[#72532b] bg-[#322719] px-1.5 py-0.5 font-mono text-xs font-bold text-gold">
+                    {user.rank}
+                  </span>
+                )}
               </div>
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-edge pt-2">
                 <dt className="text-muted">Coins</dt>
                 <dd className="font-mono text-gold">{fmt(user.coins)}</dd>
+                {typeof user.level === 'number' && (
+                  <>
+                    <dt className="text-muted">Level</dt>
+                    <dd className="font-mono text-ice">{user.level}</dd>
+                  </>
+                )}
                 <dt className="text-muted">Status</dt>
                 <dd>{presence}</dd>
                 {user.email && (
@@ -174,6 +186,26 @@ export function ProfileMenu({
                   {user.fpixel_uuid}
                 </dd>
               </dl>
+              {user.stats && Object.keys(user.stats).length > 0 && (
+                <div className="border-t border-edge pt-2">
+                  <div className="mb-1 font-mono text-xs font-bold text-muted uppercase">Migrated Stats</div>
+                  <div className="grid gap-1 text-xs">
+                    {Object.entries(user.stats).map(([mode, values]) => {
+                      const summary = Object.entries(values)
+                        .filter(([, v]) => typeof v === 'number' && v > 0)
+                        .map(([k, v]) => `${k}: ${v}`)
+                        .join(' · ')
+                      if (!summary) return null
+                      return (
+                        <div key={mode} className="flex justify-between gap-2">
+                          <span className="font-bold text-white capitalize">{mode}</span>
+                          <span className="font-mono text-muted">{summary}</span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
               {user.isOfflinePreview && (
                 <p className="border border-[#5a492c] bg-[#322819] px-2 py-1 text-xs text-[#f4ce92]">
                   Offline DEV preview active (not connected to staging platform-core).

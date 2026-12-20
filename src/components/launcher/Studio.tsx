@@ -54,7 +54,6 @@ export function Studio({ notify, save }: { notify: Notify; save: (look: Look) =>
   const [preset, setPreset] = useState(0)
   const [skin, setSkin] = useState({ name: '', url: '' })
   const [cape, setCape] = useState({ name: '', url: '' })
-  const [vault, setVault] = useState(false)
 
   function readFile(f: File | undefined, isSkin: boolean) {
     if (!f) return
@@ -160,24 +159,6 @@ export function Studio({ notify, save }: { notify: Notify; save: (look: Look) =>
         >
           Save to FPixel Account
         </button>
-        <button
-          aria-expanded={vault}
-          onClick={() => setVault(!vault)}
-          className="mt-5 flex min-h-14 w-full items-center gap-3 border border-[#70532b] bg-[#352819] p-3 text-left text-gold"
-        >
-          <Icon name="box" />
-          <span className="flex-1 font-bold">
-            Migration Claim Vault <span className="block text-sm font-normal text-[#efd7a5]">2 claimed v2 items</span>
-          </span>
-          <Icon name="chevron" />
-        </button>
-        {vault && (
-          <div className="recess grid gap-1 bg-slot p-3 text-sm">
-            Founder&apos;s Cape · Claimed
-            <br />
-            Legacy Explorer Skin · Claimed
-          </div>
-        )}
       </section>
     </div>
   )

@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { members } from '../../lib/data'
+import { avatarPalettes } from '../../lib/data'
 
 export function Doll({
   preset = 0,
@@ -20,7 +20,7 @@ export function Doll({
   cape?: string
   showcase?: boolean
 }) {
-  const p = members[preset % 3]
+  const p = avatarPalettes[preset % avatarPalettes.length]
   const arm = slim ? 12 : 16
   const texture = useId()
 

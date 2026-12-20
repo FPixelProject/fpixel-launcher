@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { LoginScreen } from './components/auth/LoginScreen'
 import { Controls } from './components/launcher/Controls'
 import { Home } from './components/launcher/Home'
@@ -12,7 +12,9 @@ import { Icon } from './components/ui/Icon'
 import { Modal } from './components/ui/Modal'
 import { Online } from './components/ui/Online'
 import { SceneArt } from './components/ui/SceneArt'
-import { clearStoredSession, createDevOfflineSession, loadStoredSession } from './lib/auth'
+import { WindowControls } from './components/ui/WindowControls'
+import { clearStoredSession, createDevOfflineSession, loadStoredSession, refreshStoredProfile } from './lib/auth'
+import { platformApi } from './lib/config'
 import {
   descriptions,
   fmt,
@@ -20,51 +22,58 @@ import {
   initialWorlds,
   keyboardDefaults,
   launcherTabs,
-  offlineFriends,
-  onlineFriends,
   playModes,
 } from './lib/data'
 import { button } from './lib/styles'
-import type { AuthSession, Look, Notify, PlayMode, Recent, StagedArena } from './lib/types'
+import type { AuthSession, Look, Notify, PlayMode, Recent } from './lib/types'
+
+const RECENT_STORAGE_KEY = 'fpixel-recent-v1'
 
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(() => loadStoredSession())
+  const [platformOnline, setPlatformOnline] = useState(true)
   const [page, setPage] = useState(0)
   const [toast, setToast] = useState('')
   const [worlds, setWorlds] = useState(initialWorlds)
-  const [stagedArena, setStagedArena] = useState<StagedArena | null>(null)
   const [, setLook] = useState<Look>({ preset: 0, slim: false, skin: '', cape: '' })
   const [binds, setBinds] = useState(keyboardDefaults)
   const [device, setDevice] = useState('Keyboard & Mouse')
   const [friends, setFriends] = useState(false)
-  const [added, setAdded] = useState<string[]>(() => {
-    try {
-      const value = JSON.parse(localStorage.getItem('fpixel-friends-v1') || '[]')
-      return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
-    } catch {
-      return []
-    }
-  })
-  const [invited, setInvited] = useState<string[]>([])
+  const [friendCounts, setFriendCounts] = useState({ friends: 0, incoming: 0 })
   const [profile, setProfile] = useState(false)
   const [choice, setChoice] = useState<PlayMode | null>(null)
   const [recent, setRecent] = useState<Recent[]>(() => {
-    const t = Date.now()
-    return [
-      { name: "Jay's Survival Base", mode: 'Realms', time: t - 12 * 60000, art: 5 },
-      { name: 'Bedwars', mode: 'Minigames', time: t - 3600000, art: 0 },
-      { name: 'Void Arena', mode: 'Singleplayer', time: t - 86400000, art: 2 },
-    ]
+    try {
+      const value = JSON.parse(localStorage.getItem(RECENT_STORAGE_KEY) || '[]')
+      return Array.isArray(value)
+        ? value.filter(
+            (v): v is Recent =>
+              Boolean(v) &&
+              typeof v.name === 'string' &&
+              typeof v.mode === 'string' &&
+              typeof v.time === 'number' &&
+              typeof v.art === 'number',
+          )
+        : []
+    } catch {
+      return []
+    }
   })
 
   const launcherPanel = useRef<HTMLDivElement>(null)
   const timer = useRef<number | undefined>(undefined)
 
-  const notify: Notify = (message) => {
+  const notify: Notify = useCallback((message) => {
     setToast(message)
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setToast(''), 3300)
-  }
+  }, [])
+
+  const handleFriendCountsChange = useCallback((next: { friends: number; incoming: number }) => {
+    setFriendCounts((prev) =>
+      prev.friends === next.friends && prev.incoming === next.incoming ? prev : next,
+    )
+  }, [])
 
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
@@ -74,11 +83,58 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('fpixel-friends-v1', JSON.stringify(added))
+      localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(recent))
     } catch {
       /* storage can be blocked */
     }
-  }, [added])
+  }, [recent])
+
+  useEffect(() => {
+    if (!session || session.profile.isOfflinePreview) {
+      setFriendCounts({ friends: 0, incoming: 0 })
+      return
+    }
+    let active = true
+    platformApi
+      .getFriends(session.accessToken)
+      .then((res) => {
+        if (active) {
+          setFriendCounts({ friends: res.friends.length, incoming: res.incoming.length })
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [session?.accessToken, session?.profile.isOfflinePreview])
+
+  useEffect(() => {
+    let active = true
+    platformApi.getHealth().then((ok) => {
+      if (active) setPlatformOnline(ok)
+    })
+    return () => {
+      active = false
+    }
+  }, [session?.accessToken])
+
+  useEffect(() => {
+    if (!session || session.profile.isOfflinePreview) return
+    let active = true
+    refreshStoredProfile(session).then((updated) => {
+      if (!active) return
+      if (updated !== session) {
+        setSession((current) => {
+          if (!current || current.accessToken !== session.accessToken) return current
+          return { ...current, profile: updated.profile }
+        })
+      }
+    })
+    return () => {
+      active = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.accessToken])
 
   useEffect(() => {
     if (!session) return
@@ -110,6 +166,7 @@ export default function App() {
   function handleLogout() {
     clearStoredSession()
     setSession(null)
+    setWorlds([])
     setProfile(false)
     setFriends(false)
     setChoice(null)
@@ -147,51 +204,20 @@ export default function App() {
     notify(`${entry.mode === 'Minigames' ? 'Joined' : 'Resumed'} ${entry.name} · staging`)
   }
 
-  function addFriend(name: string) {
-    if (!/^[\w -]{2,24}$/.test(name)) {
-      notify('Enter 2–24 letters, numbers, spaces, hyphens, or underscores.')
-      return
-    }
-    if (
-      [user.username, ...offlineFriends, ...added, ...onlineFriends.map((f) => f.name)].some(
-        (n) => n.toLowerCase() === name.toLowerCase(),
-      )
-    ) {
-      notify(`${name} is already on your list`)
-      return
-    }
-    setAdded((p) => [...p, name])
-    notify(`${name} added to your local friends list`)
-  }
-
   const playChoices =
     choice === 'Minigames'
-      ? [
-          ...games.map((g, i) => ({ name: g.name, art: i, detail: g.tag })),
-          ...(stagedArena
-            ? [
-                {
-                  name: stagedArena.name,
-                  art: Math.max(
-                    0,
-                    games.findIndex((g) => g.name === stagedArena.game),
-                  ),
-                  detail: `Staging · ${stagedArena.min}–${stagedArena.max} players`,
-                },
-              ]
-            : []),
-        ]
+      ? games.map((g, i) => ({ name: g.name, art: i, detail: g.tag }))
       : choice === 'Realms'
         ? worlds.map((w) => ({ ...w, detail: w.status }))
-        : [
-            { name: 'Void Arena', art: 2, detail: 'Local world' },
-            { name: 'Overworld Starter', art: 5, detail: 'Local world' },
-          ]
+        : []
 
   return (
     <div className="flex h-screen max-h-dvh flex-col overflow-hidden">
-      <header className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-edge bg-[#19191e] px-2.5 py-1.5 sm:px-4">
-        <div className="flex items-center gap-2.5">
+      <header
+        data-tauri-drag-region
+        className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-edge bg-[#19191e] px-2.5 py-1.5 sm:px-4"
+      >
+        <div className="pointer-events-none flex items-center gap-2.5">
           <div className="bevel grid size-9 place-items-center bg-[#153449] text-ice">
             <Icon name="cube" size={22} />
           </div>
@@ -202,16 +228,27 @@ export default function App() {
 
         <div className="flex items-center gap-1.5 sm:gap-2">
           <span className="hidden sm:inline-flex">
-            <Online />
+            <Online online={platformOnline} />
           </span>
           <button className={button} onClick={() => setFriends(true)} aria-label="Open Friends List">
             <Icon name="people" size={16} className="text-ice" />
             <span className="hidden xl:inline">Friends</span>
-            <span className="font-mono text-xs text-online">{onlineFriends.length}</span>
+            <span className={`font-mono text-xs ${friendCounts.friends > 0 ? 'text-online' : 'text-muted'}`}>
+              {friendCounts.friends}
+            </span>
+            {friendCounts.incoming > 0 && (
+              <span
+                className="border border-[#72532b] bg-[#322719] px-1 font-mono text-[10px] font-bold text-gold"
+                title={`${friendCounts.incoming} incoming friend request(s)`}
+              >
+                +{friendCounts.incoming}
+              </span>
+            )}
           </button>
           <div className="flex items-center gap-1.5 border border-[#50402d] bg-[#2c2319] px-1.5 py-1.5 font-mono text-sm font-semibold text-gold sm:px-2.5">
             <Icon name="coin" size={16} /> {fmt(user.coins)}
           </div>
+          <WindowControls />
         </div>
       </header>
 
@@ -277,8 +314,9 @@ export default function App() {
             >
               <div hidden={page !== 0}>
                 <Home
+                  user={user}
                   recent={recent}
-                  invited={invited}
+                  invited={[]}
                   worldCount={worlds.length}
                   openFriends={() => setFriends(true)}
                   choose={setChoice}
@@ -289,13 +327,25 @@ export default function App() {
                 <Studio notify={notify} save={setLook} />
               </div>
               <div hidden={page !== 2}>
-                <Worlds worlds={worlds} setWorlds={setWorlds} notify={notify} />
+                <Worlds
+                  user={user}
+                  worlds={worlds}
+                  setWorlds={setWorlds}
+                  notify={notify}
+                  accessToken={session?.accessToken}
+                  onPlayWorld={(world) => {
+                    play({ name: world.name, mode: 'Realms', art: world.art, time: Date.now() })
+                    if (world.connectAddress) {
+                      notify(`Connect to ${world.name} at ${world.connectAddress}`)
+                    }
+                  }}
+                />
               </div>
               <div hidden={page !== 3}>
                 <Controls notify={notify} binds={binds} setBinds={setBinds} device={device} setDevice={setDevice} />
               </div>
               <div hidden={page !== 4}>
-                <MapMaker notify={notify} publishArena={setStagedArena} />
+                <MapMaker accessToken={session?.accessToken} notify={notify} />
               </div>
               <div hidden={page !== 5} className="h-full">
                 <Packages notify={notify} />
@@ -304,7 +354,6 @@ export default function App() {
 
             <footer className="mt-1.5 hidden shrink-0 flex-wrap justify-between gap-1 border-t border-[#303039] pt-1.5 font-mono text-xs text-muted sm:flex">
               <span>FPIXEL v3 / DESKTOP LAUNCHER</span>
-              <span>TAURI SHELL • {user.isOfflinePreview ? 'OFFLINE DEV PREVIEW' : 'STAGING'}</span>
             </footer>
           </div>
         </main>
@@ -313,14 +362,9 @@ export default function App() {
       {friends && (
         <Modal title="Friends List" drawer close={() => setFriends(false)}>
           <Friends
-            added={added}
-            add={addFriend}
-            invited={invited}
-            invite={(n) => {
-              setInvited((p) => [...p, n])
-              notify(`Party invite staged for ${n}`)
-            }}
-            play={play}
+            accessToken={session?.accessToken}
+            notify={notify}
+            onCountsChange={handleFriendCountsChange}
           />
         </Modal>
       )}
@@ -328,22 +372,32 @@ export default function App() {
       {choice && (
         <Modal title={`Play ${choice}`} close={() => setChoice(null)}>
           <p className="mb-2 text-sm text-muted">
-            {playModes.find((m) => m.name === choice)?.detail} · Staging
+            {playModes.find((m) => m.name === choice)?.detail}
           </p>
-          <div className="grid gap-1.5">
-            {playChoices.map((v) => (
-              <button
-                key={v.name}
-                className={`${button} justify-start! text-left`}
-                onClick={() => play({ name: v.name, art: v.art, mode: choice, time: Date.now() })}
-              >
-                <SceneArt index={v.art} className="size-8 shrink-0" />
-                <span className="flex-1">{v.name}</span>
-                <span className="text-sm text-muted">{v.detail}</span>
-                <Icon name="play" size={13} className="text-ice" />
-              </button>
-            ))}
-          </div>
+          {choice === 'Singleplayer' ? (
+            <div className="recess bg-slot p-4 text-center">
+              <p className="font-bold text-white">No singleplayer worlds</p>
+            </div>
+          ) : playChoices.length === 0 ? (
+            <div className="recess bg-slot p-4 text-center text-sm text-muted">
+              No {choice.toLowerCase()} available yet.
+            </div>
+          ) : (
+            <div className="grid gap-1.5">
+              {playChoices.map((v) => (
+                <button
+                  key={v.name}
+                  className={`${button} justify-start! text-left`}
+                  onClick={() => play({ name: v.name, art: v.art, mode: choice, time: Date.now() })}
+                >
+                  <SceneArt index={v.art} className="size-8 shrink-0" />
+                  <span className="flex-1">{v.name}</span>
+                  <span className="text-sm text-muted">{v.detail}</span>
+                  <Icon name="play" size={13} className="text-ice" />
+                </button>
+              ))}
+            </div>
+          )}
           {choice === 'Realms' && (
             <button
               className={`${button} mt-3 w-full`}

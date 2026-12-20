@@ -1,20 +1,20 @@
-import type { GameInfo, Inventory, Item, Kind, Member, OnlineFriend, World, WorldRules } from './types'
+import type { GameInfo, Inventory, Item, Kind, OnlineFriend, World, WorldRules } from './types'
 
 export const games: GameInfo[] = [
-  { name: 'Bedwars', count: 1284, color: '#ff8a77', tag: 'TEAM PVP' },
-  { name: 'TNTRun', count: 643, color: '#ffc584', tag: 'ARCADE' },
-  { name: 'Sumo', count: 312, color: '#d5a9ff', tag: 'DUELS' },
-  { name: 'MurderMystery', count: 897, color: '#7dd8ff', tag: 'MYSTERY' },
-  { name: 'PropHunt', count: 476, color: '#94e6aa', tag: 'HIDE & SEEK' },
+  { name: 'Bedwars', count: 0, color: '#ff8a77', tag: 'TEAM PVP' },
+  { name: 'TNTRun', count: 0, color: '#ffc584', tag: 'ARCADE' },
+  { name: 'Sumo', count: 0, color: '#d5a9ff', tag: 'DUELS' },
+  { name: 'MurderMystery', count: 0, color: '#7dd8ff', tag: 'MYSTERY' },
+  { name: 'PropHunt', count: 0, color: '#94e6aa', tag: 'HIDE & SEEK' },
 ]
 
 export const fmt = (n: number) => n.toLocaleString('en-US')
 
-export const members: Member[] = [
-  { name: 'Jay_V0', type: 'PC', input: 'keyboard', tone: '#46d4dc', color: '#382723', skin: '#dba57c', status: 'Party leader' },
-  { name: 'VoidBuilder', type: 'Java', input: 'keyboard', tone: '#a997f1', color: '#37275c', skin: '#ce9ddc', status: 'In lobby' },
-  { name: 'PixelRift', type: 'Bedrock', input: 'pad', tone: '#81c99b', color: '#24523a', skin: '#b8dfab', status: 'In lobby' },
-]
+export const avatarPalettes = [
+  { tone: '#46d4dc', color: '#382723', skin: '#dba57c' },
+  { tone: '#a997f1', color: '#37275c', skin: '#ce9ddc' },
+  { tone: '#81c99b', color: '#24523a', skin: '#b8dfab' },
+] as const
 
 export const launcherTabs = [
   { name: 'Home', label: 'Home', icon: 'home' },
@@ -60,12 +60,9 @@ export const descriptions = [
   'Manage the modules and mods in your FPixel preview.',
 ]
 
-export const onlineFriends: OnlineFriend[] = [
-  { name: 'VoidBuilder', activity: 'Playing Bedwars', game: 'Bedwars', art: 0, mode: 'Minigames' },
-  { name: 'PixelRift', activity: "In Jay's Survival Base", game: "Jay's Survival Base", art: 5, mode: 'Realms' },
-]
+export const onlineFriends: OnlineFriend[] = []
 
-export const offlineFriends = ['RedstoneKit', 'Blocksmith']
+export const offlineFriends: string[] = []
 
 export const presenceOptions = ['Online', 'Away', 'Do Not Disturb']
 
@@ -79,11 +76,7 @@ export const defaultRules: WorldRules = {
   daylight: true,
 }
 
-export const initialWorlds: World[] = [
-  { name: "Jay's Survival Base", status: 'ACTIVE', info: '2/8 players', type: 'Survival', size: 42, art: 5 },
-  { name: 'Void Arena', status: 'SLEEPING', info: 'Auto-sleep 5m', type: 'Void Arena', size: 42, art: 2 },
-  { name: 'Creative Plot', status: 'SAVING', info: 'Syncing snapshot', type: 'Creative Flat', size: 42, art: 4 },
-]
+export const initialWorlds: World[] = []
 
 export const sleepText = (sleep: string) => (sleep === 'Never' ? 'Auto-sleep off' : `Auto-sleep ${sleep}`)
 

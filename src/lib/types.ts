@@ -26,14 +26,73 @@ export type WorldRules = {
   daylight: boolean
 }
 
+export type WorldMember = {
+  fpixel_uuid: string
+  role: string
+  username: string | null
+  rank_id: string | null
+  rank_weight?: number | null
+  migrated: boolean
+}
+
+export type WorldOwner = {
+  fpixel_uuid: string
+  username: string | null
+  rank_id: string | null
+  rank_weight?: number | null
+  migrated: boolean
+}
+
 export type World = {
+  worldId?: string
   name: string
+  description?: string | null
   status: string
   info: string
   type: string
   size: number
   art: number
+  maxPlayers?: number
+  idleSleepSeconds?: number
+  connectHost?: string | null
+  connectPort?: number | null
+  connectAddress?: string | null
+  owner?: WorldOwner
+  members?: WorldMember[]
   rules?: WorldRules
+}
+
+export type MinigameMapStatus = 'draft' | 'in_review' | 'approved' | 'rejected'
+
+export type MinigameMap = {
+  map_id: string
+  owner_fpixel_uuid: string
+  name: string
+  gamemode: string
+  min_players: number
+  max_players: number
+  status: MinigameMapStatus
+  markers: Record<string, number>
+  created_at: string
+  updated_at: string
+}
+
+export type FriendEntry = {
+  id: string
+  fpixel_uuid: string
+  username: string | null
+  rank_id: string | null
+  rank_weight: number | null
+  migrated: boolean
+  status: 'pending' | 'accepted' | 'declined'
+  created_at: string
+  updated_at: string
+}
+
+export type FriendsResponse = {
+  friends: FriendEntry[]
+  incoming: FriendEntry[]
+  outgoing: FriendEntry[]
 }
 
 export type StagedArena = {
@@ -124,8 +183,12 @@ export type AuthProfile = {
   fpixel_uuid: string
   username: string
   email: string
-  rank: string
+  rank: string | null
+  rankWeight?: number | null
   coins: number
+  level?: number
+  experience?: number
+  stats?: Record<string, Record<string, number>>
   isOfflinePreview?: boolean
 }
 

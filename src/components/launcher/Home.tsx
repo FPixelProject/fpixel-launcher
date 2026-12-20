@@ -1,13 +1,13 @@
-import { useEffect, useState } from 'react'
 import { appConfig } from '../../lib/config'
-import { fmt, games, members, playModes, timeAgo } from '../../lib/data'
+import { games, playModes, timeAgo } from '../../lib/data'
 import { button, panel, primary } from '../../lib/styles'
-import type { PlayMode, Recent } from '../../lib/types'
+import type { AuthProfile, PlayMode, Recent } from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
 import { Icon } from '../ui/Icon'
 import { SceneArt } from '../ui/SceneArt'
 
 export function Home({
+  user,
   recent,
   invited,
   worldCount,
@@ -15,6 +15,7 @@ export function Home({
   choose,
   play,
 }: {
+  user: AuthProfile
   recent: Recent[]
   invited: string[]
   worldCount: number
@@ -22,14 +23,6 @@ export function Home({
   choose: (mode: PlayMode) => void
   play: (entry: Recent) => void
 }) {
-  const [pulse, setPulse] = useState(0)
-  useEffect(() => {
-    const timer = window.setInterval(() => setPulse((p) => (p + 1) % 5), 17000)
-    return () => clearInterval(timer)
-  }, [])
-  const counts = games.map((g, i) => g.count + (pulse ? (i + 1) * (pulse - 2) : 0))
-  const total = fmt(counts.reduce((a, b) => a + b, 0))
-
   return (
     <div className="grid gap-2.5">
       <section className={`${panel} relative isolate flex h-[clamp(120px,20dvh,188px)] items-center overflow-hidden bg-[#10202a]`}>
@@ -73,7 +66,7 @@ export function Home({
                 className="border border-edge bg-[#181a21] px-1.5 py-0.5 font-mono text-xs font-semibold whitespace-nowrap"
                 style={{ color: m.tone }}
               >
-                {['Local', `${worldCount} ${worldCount === 1 ? 'World' : 'Worlds'}`, `${total} Online`][i]}
+                {['0 Worlds', `${worldCount} ${worldCount === 1 ? 'World' : 'Worlds'}`, `${games.length} Modes`][i]}
               </span>
             </div>
             <div>
@@ -91,29 +84,35 @@ export function Home({
         <h2 className="mb-1 flex items-center gap-2 font-bold">
           <Icon name="rotate" size={16} className="text-ice" /> Recently Played
         </h2>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          {recent.map((r) => (
-            <div key={`${r.mode}-${r.name}`} className={`${panel} flex min-w-0 items-center gap-2 px-2`}>
-              <SceneArt index={r.art} className="hidden size-8 shrink-0 lg:block" />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-bold" title={r.name}>
-                  {r.name}
+        {recent.length > 0 ? (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {recent.map((r) => (
+              <div key={`${r.mode}-${r.name}`} className={`${panel} flex min-w-0 items-center gap-2 px-2`}>
+                <SceneArt index={r.art} className="hidden size-8 shrink-0 lg:block" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-bold" title={r.name}>
+                    {r.name}
+                  </div>
+                  <div className="truncate text-sm text-muted">
+                    {r.mode} · {timeAgo(r.time)}
+                  </div>
                 </div>
-                <div className="truncate text-sm text-muted">
-                  {r.mode} · {timeAgo(r.time)}
-                </div>
+                <button
+                  className={`${button} border-transparent! bg-transparent! px-1! text-ice`}
+                  aria-label={`${r.mode === 'Minigames' ? 'Join' : 'Resume'} ${r.name}`}
+                  onClick={() => play(r)}
+                >
+                  {r.mode === 'Minigames' ? 'Join' : 'Resume'}
+                  <Icon name="right" size={12} />
+                </button>
               </div>
-              <button
-                className={`${button} border-transparent! bg-transparent! px-1! text-ice`}
-                aria-label={`${r.mode === 'Minigames' ? 'Join' : 'Resume'} ${r.name}`}
-                onClick={() => play(r)}
-              >
-                {r.mode === 'Minigames' ? 'Join' : 'Resume'}
-                <Icon name="right" size={12} />
-              </button>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        ) : (
+          <div className={`${panel} px-3 py-2.5 text-sm text-muted`}>
+            No recently played sessions yet.
+          </div>
+        )}
       </section>
 
       <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_245px] xl:grid-cols-[minmax(0,1fr)_284px]">
@@ -122,7 +121,7 @@ export function Home({
             <h2 className="flex items-center gap-2 font-bold">
               <Icon name="bolt" size={16} className="text-ice" /> Quick Join
             </h2>
-            <span className="text-sm text-muted">{total} online</span>
+            <span className="text-sm text-muted">{games.length} modes</span>
           </div>
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
             {games.map((g, i) => (
@@ -148,8 +147,7 @@ export function Home({
                     <Icon name="upRight" size={12} className="hidden text-muted group-hover:text-ice xl:block" />
                   </div>
                   <div className="mt-1 flex items-center gap-1.5 font-mono text-xs text-muted">
-                    <span className="size-1.5 bg-online" />
-                    {fmt(counts[i])} online
+                    Queue ready
                   </div>
                 </div>
               </button>
@@ -163,29 +161,25 @@ export function Home({
               <Icon name="people" size={16} className="text-ice" /> Cross-Play Party
             </h2>
             <span className="text-sm text-muted">
-              {members.length}/8{invited.length > 0 && ` · ${invited.length} pending`}
+              1/8{invited.length > 0 && ` · ${invited.length} pending`}
             </span>
           </div>
           <div className={`${panel} px-2`}>
-            {members.map((m, i) => (
-              <div key={m.name} className="flex items-center gap-2 border-b border-[#38383f] py-[3px]">
-                <Avatar index={i} size={23} />
-                <div className="min-w-0 flex-1 truncate text-sm font-bold">
-                  {m.name}
-                  {i === 0 && (
-                    <span className="ml-1.5 text-gold" aria-label="Party leader">
-                      ◆
-                    </span>
-                  )}
-                </div>
-                <span className="border border-[#43434e] bg-slot px-1.5 py-0.5 font-mono text-xs" style={{ color: m.tone }}>
-                  {m.type}
-                </span>
-                <span role="img" aria-label={m.input === 'pad' ? 'Controller' : 'Keyboard and mouse'}>
-                  <Icon name={m.input} size={16} className="text-muted" />
+            <div className="flex items-center gap-2 border-b border-[#38383f] py-[3px]">
+              <Avatar index={0} size={23} />
+              <div className="min-w-0 flex-1 truncate text-sm font-bold">
+                {user.username}
+                <span className="ml-1.5 text-gold" aria-label="Party leader">
+                  ◆
                 </span>
               </div>
-            ))}
+              <span className="border border-[#43434e] bg-slot px-1.5 py-0.5 font-mono text-xs text-[#46d4dc]">
+                PC
+              </span>
+              <span role="img" aria-label="Keyboard and mouse">
+                <Icon name="keyboard" size={16} className="text-muted" />
+              </span>
+            </div>
             <button className={`${button} w-full border-transparent! bg-transparent!`} onClick={openFriends}>
               <Icon name="plus" size={16} className="text-ice" /> Invite Player
             </button>

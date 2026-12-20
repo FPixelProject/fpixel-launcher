@@ -1,7 +1,7 @@
-import { members } from '../../lib/data'
+import { avatarPalettes } from '../../lib/data'
 
 export function Avatar({ index = 0, size = 36 }: { index?: number; size?: number }) {
-  const p = members[index % members.length]
+  const p = avatarPalettes[index % avatarPalettes.length]
   return (
     <svg
       aria-hidden="true"
