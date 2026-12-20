@@ -179,6 +179,36 @@ export type PackageEntry = {
   dependencies: string[]
 }
 
+export type RegistryPackageType = 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
+
+export type MojangManifestRef = {
+  version_id: string
+  manifest_url: string
+  patch_hooks: string[]
+}
+
+export type RegistryPackage = {
+  id: string
+  name: string
+  type: RegistryPackageType
+  latest: string
+  target_version: string
+  description: string
+  author: string
+  dependencies: string[]
+  sha256: string
+  entrypoint?: string
+  mojang_manifest?: MojangManifestRef
+  download_url?: string
+  updated_at: string
+}
+
+export type PackagesRegistry = {
+  schema_version: string
+  updated_at: string
+  packages: RegistryPackage[]
+}
+
 export type AuthProfile = {
   fpixel_uuid: string
   username: string

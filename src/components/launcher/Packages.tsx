@@ -1,28 +1,266 @@
-import { appConfig } from '../../lib/config'
-import { panel } from '../../lib/styles'
-import type { Notify } from '../../lib/types'
+import { useCallback, useEffect, useState } from 'react'
+import { appConfig, packagesApi } from '../../lib/config'
+import { button, field, panel } from '../../lib/styles'
+import type { Notify, RegistryPackage, RegistryPackageType } from '../../lib/types'
 import { Icon } from '../ui/Icon'
 
-export function Packages(_props: { notify: Notify }) {
+const filters: ReadonlyArray<'All' | RegistryPackageType> = ['All', 'base', 'loader', 'core', 'gameplay', 'mod']
+
+const typeTone: Record<RegistryPackageType, string> = {
+  base: 'text-gold',
+  loader: 'text-ice',
+  core: 'text-ice',
+  gameplay: 'text-online',
+  mod: 'text-[#d6b8ff]',
+}
+
+export function Packages({ notify }: { notify: Notify }) {
   const registryUrl = appConfig.packagesRegistryUrl
+  const [packages, setPackages] = useState<RegistryPackage[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<'All' | RegistryPackageType>('All')
+  const [selectedId, setSelectedId] = useState('')
+  const [updatedAt, setUpdatedAt] = useState('')
+
+  const loadRegistry = useCallback(async () => {
+    if (!registryUrl) {
+      setPackages([])
+      setError('')
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    setError('')
+    try {
+      const data = await packagesApi.fetchRegistry()
+      setPackages(data.packages)
+      setUpdatedAt(data.updated_at)
+      setSelectedId((prev) =>
+        data.packages.some((p) => p.id === prev) ? prev : data.packages[0]?.id || '',
+      )
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load package registry.'
+      setPackages([])
+      setError(msg)
+      notify(msg)
+    } finally {
+      setLoading(false)
+    }
+  }, [registryUrl, notify])
+
+  useEffect(() => {
+    void loadRegistry()
+  }, [loadRegistry])
+
+  if (!registryUrl) {
+    return (
+      <section aria-label="Package manager" className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
+        <div className={`${panel} flex flex-1 flex-col items-center justify-center p-8 text-center`}>
+          <div className="recess mb-3 grid size-12 place-items-center bg-slot text-ice">
+            <Icon name="box" size={24} />
+          </div>
+          <h2 className="text-xl font-bold text-white">No package registry connected</h2>
+          <p className="mt-1.5 max-w-md text-sm text-muted">
+            Configure <code className="font-mono text-ice">VITE_PACKAGES_REGISTRY_URL</code> to load live packages from{' '}
+            <code className="font-mono text-white">fpixel-packages-registry</code>.
+          </p>
+        </div>
+      </section>
+    )
+  }
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const visible = packages.filter((p) => {
+    const matchesFilter = filter === 'All' || p.type === filter
+    const matchesQuery =
+      !normalizedQuery ||
+      `${p.id} ${p.name} ${p.description} ${p.type}`.toLowerCase().includes(normalizedQuery)
+    return matchesFilter && matchesQuery
+  })
+  const selected = visible.find((p) => p.id === selectedId) ?? visible[0] ?? null
 
   return (
     <section aria-label="Package manager" className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
-      <div className={`${panel} flex flex-1 flex-col items-center justify-center p-8 text-center`}>
-        <div className="recess mb-3 grid size-12 place-items-center bg-slot text-ice">
-          <Icon name="box" size={24} />
+      <div className={`${panel} flex shrink-0 flex-wrap items-center gap-1.5 p-2.5`}>
+        <label className="relative min-w-[190px] flex-1">
+          <Icon
+            name="search"
+            size={16}
+            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted"
+          />
+          <input
+            type="search"
+            aria-label="Search packages"
+            className={`${field} w-full pl-8!`}
+            placeholder="Search registry packages..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+        <div role="group" aria-label="Filter packages" className="flex flex-wrap gap-1 max-xl:order-last max-xl:w-full">
+          {filters.map((f) => (
+            <button
+              key={f}
+              aria-pressed={filter === f}
+              className={`${button} whitespace-nowrap px-2! capitalize ${
+                filter === f ? 'border-ice! bg-[#183346] text-ice' : ''
+              }`}
+              onClick={() => setFilter(f)}
+            >
+              {f}
+            </button>
+          ))}
         </div>
-        <h2 className="text-xl font-bold text-white">No packages installed</h2>
-        <p className="mt-1.5 max-w-md text-sm text-muted">
-          {registryUrl
-            ? `Remote package repository configured, but no packages are synced yet.`
-            : 'No remote package repository is connected yet. Configure VITE_PACKAGES_REGISTRY_URL to connect the FPixel packages registry.'}
-        </p>
-        {registryUrl && (
-          <div className="recess mt-4 max-w-full truncate bg-slot px-3 py-2 font-mono text-xs text-ice" title={registryUrl}>
-            {registryUrl}
+        <button className={button} disabled={loading} onClick={() => void loadRegistry()}>
+          <Icon name="rotate" size={15} /> {loading ? 'Syncing...' : 'Refresh'}
+        </button>
+      </div>
+
+      <div className="grid min-h-0 flex-1 gap-2.5 max-md:grid-rows-[minmax(0,1fr)_minmax(140px,36%)] md:grid-cols-[minmax(0,1fr)_minmax(240px,32%)]">
+        <section className={`${panel} flex min-h-0 min-w-0 flex-col`}>
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-edge px-3 py-2">
+            <h2 className="flex items-center gap-2 font-bold">
+              <Icon name="box" size={17} className="text-ice" /> Remote Registry
+            </h2>
+            <span className="font-mono text-xs text-muted">
+              {loading
+                ? 'Loading...'
+                : `${visible.length} of ${packages.length} packages`}
+            </span>
           </div>
-        )}
+
+          <div className="min-h-0 overflow-y-auto overscroll-contain p-2">
+            {error ? (
+              <div className="recess border-[#9e4d54]! bg-[#3b1d24] p-3 text-sm text-[#ffc4c7]">
+                {error}
+              </div>
+            ) : loading && packages.length === 0 ? (
+              <p className="recess bg-slot p-4 text-sm text-muted">Fetching live registry.json...</p>
+            ) : visible.length === 0 ? (
+              <p className="recess bg-slot p-4 text-sm text-muted">
+                No packages match the current filter.
+              </p>
+            ) : (
+              <ul className="grid gap-1.5">
+                {visible.map((p) => {
+                  const isSelected = selected?.id === p.id
+                  return (
+                    <li key={p.id}>
+                      <button
+                        className={`flex w-full items-start justify-between gap-3 border p-2.5 text-left transition-colors ${
+                          isSelected
+                            ? 'border-[#467d97] bg-[#19303e]'
+                            : 'border-[#363640] bg-slot hover:border-[#4b5563]'
+                        }`}
+                        aria-pressed={isSelected}
+                        onClick={() => setSelectedId(p.id)}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <strong className="truncate text-sm text-white">{p.name}</strong>
+                            <span className={`font-mono text-[11px] font-bold uppercase ${typeTone[p.type]}`}>
+                              {p.type}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate font-mono text-xs text-muted">{p.id}</div>
+                          <p className="mt-1 line-clamp-2 text-xs text-muted">{p.description}</p>
+                        </div>
+                        <div className="shrink-0 text-right font-mono text-xs">
+                          <div className="text-ice">v{p.latest}</div>
+                          <div className="text-muted">MC {p.target_version}</div>
+                        </div>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </div>
+          {updatedAt && (
+            <div className="shrink-0 truncate border-t border-edge px-3 py-1.5 font-mono text-[11px] text-muted" title={registryUrl}>
+              Updated {new Date(updatedAt).toLocaleString()} · {registryUrl}
+            </div>
+          )}
+        </section>
+
+        <aside aria-label="Package Inspector" className={`${panel} min-h-0 min-w-0 overflow-y-auto overscroll-contain`}>
+          <div className="border-b border-edge px-3 py-2">
+            <h2 className="flex items-center gap-2 font-bold">
+              <Icon name="terminal" size={16} className="text-ice" /> Inspector
+            </h2>
+          </div>
+          {selected ? (
+            <div className="grid gap-2.5 p-3">
+              <div>
+                <span className={`font-mono text-xs font-bold uppercase ${typeTone[selected.type]}`}>
+                  {selected.type} · MC {selected.target_version}
+                </span>
+                <h3 className="text-lg leading-tight font-bold [overflow-wrap:anywhere]">{selected.name}</h3>
+                <div className="font-mono text-xs text-muted">{selected.id}</div>
+              </div>
+              <p className="text-sm leading-snug text-muted">{selected.description}</p>
+              <dl className="recess grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 bg-slot p-2.5 text-xs">
+                <dt className="text-muted">Version</dt>
+                <dd className="font-mono text-ice">v{selected.latest}</dd>
+                <dt className="text-muted">Author</dt>
+                <dd>{selected.author}</dd>
+                <dt className="text-muted">SHA-256</dt>
+                <dd className="truncate font-mono text-[#d3dce6]" title={selected.sha256}>
+                  {selected.sha256.slice(0, 16)}…
+                </dd>
+                {selected.entrypoint && (
+                  <>
+                    <dt className="text-muted">Entrypoint</dt>
+                    <dd className="truncate font-mono text-ice">{selected.entrypoint}</dd>
+                  </>
+                )}
+              </dl>
+
+              {selected.mojang_manifest && (
+                <div className="recess grid gap-1.5 border-[#5a492c]! bg-[#241e16] p-2.5 text-xs">
+                  <div className="font-mono font-bold text-gold uppercase">Mojang Manifest (EULA-safe)</div>
+                  <div>
+                    <span className="text-muted">Version: </span>
+                    <span className="font-mono text-white">{selected.mojang_manifest.version_id}</span>
+                  </div>
+                  <div className="truncate" title={selected.mojang_manifest.manifest_url}>
+                    <span className="text-muted">Source: </span>
+                    <span className="font-mono text-ice">{selected.mojang_manifest.manifest_url}</span>
+                  </div>
+                  <div>
+                    <span className="text-muted">Patch hooks:</span>
+                    <ul className="mt-1 grid gap-1">
+                      {selected.mojang_manifest.patch_hooks.map((hook) => (
+                        <li key={hook} className="border border-edge bg-slot px-1.5 py-0.5 font-mono text-[11px] text-white">
+                          {hook}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <h4 className="mb-1 text-xs font-bold uppercase text-muted">Dependencies</h4>
+                {selected.dependencies.length > 0 ? (
+                  <ul className="grid gap-1">
+                    {selected.dependencies.map((dep) => (
+                      <li key={dep} className="border border-edge bg-slot px-2 py-1 font-mono text-xs text-white">
+                        {dep}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-muted">None</p>
+                )}
+              </div>
+            </div>
+          ) : (
+            <p className="p-3 text-sm text-muted">Select a package to inspect its metadata and checksum.</p>
+          )}
+        </aside>
       </div>
     </section>
   )

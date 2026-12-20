@@ -431,3 +431,73 @@ export const engineClient = {
   wsUrl: appConfig.engineWsUrl,
   connected: false,
 }
+
+export const packagesApi = {
+  registryUrl: appConfig.packagesRegistryUrl,
+
+  async fetchRegistry(): Promise<{
+    schema_version: string
+    updated_at: string
+    packages: Array<{
+      id: string
+      name: string
+      type: 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
+      latest: string
+      target_version: string
+      description: string
+      author: string
+      dependencies: string[]
+      sha256: string
+      entrypoint?: string
+      mojang_manifest?: {
+        version_id: string
+        manifest_url: string
+        patch_hooks: string[]
+      }
+      download_url?: string
+      updated_at: string
+    }>
+  }> {
+    if (!appConfig.packagesRegistryUrl) {
+      throw new Error('VITE_PACKAGES_REGISTRY_URL is not configured.')
+    }
+    const response = await fetch(appConfig.packagesRegistryUrl, {
+      method: 'GET',
+      cache: 'no-store',
+    })
+    if (!response.ok) {
+      throw new Error(`Failed to fetch package registry (HTTP ${response.status}).`)
+    }
+    const data = (await response.json()) as {
+      schema_version?: string
+      updated_at?: string
+      packages?: unknown
+    }
+    if (!Array.isArray(data.packages)) {
+      throw new Error('Invalid registry.json format: missing packages array.')
+    }
+    return {
+      schema_version: data.schema_version || '1.0.0',
+      updated_at: data.updated_at || '',
+      packages: data.packages as Array<{
+        id: string
+        name: string
+        type: 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
+        latest: string
+        target_version: string
+        description: string
+        author: string
+        dependencies: string[]
+        sha256: string
+        entrypoint?: string
+        mojang_manifest?: {
+          version_id: string
+          manifest_url: string
+          patch_hooks: string[]
+        }
+        download_url?: string
+        updated_at: string
+      }>,
+    }
+  },
+}
