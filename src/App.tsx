@@ -229,7 +229,7 @@ export default function App() {
 
     let connectAddress: string | null = null
 
-    if session.profile.isOfflinePreview || !target.worldId {
+    if (session.profile.isOfflinePreview || !target.worldId) {
       setLaunchingWorld('')
       notify(`Sign in with a live platform-core connection to start ${target.name}.`)
       return
