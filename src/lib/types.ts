@@ -1,6 +1,7 @@
 export type PlayMode = 'Singleplayer' | 'Realms' | 'Minigames'
 
 export type Recent = {
+  worldId?: string
   name: string
   mode: PlayMode
   time: number

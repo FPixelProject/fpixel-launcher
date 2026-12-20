@@ -441,17 +441,29 @@ export function Worlds({
                             )
                       }
                     >
-                      <Icon name={launchingWorldName === w.name ? 'rotate' : 'play'} size={13} className={launchingWorldName === w.name ? '' : 'fill-current'} />{' '}
+                      <Icon
+                        name={launchingWorldName === w.name ? 'rotate' : 'play'}
+                        size={13}
+                        className={launchingWorldName === w.name ? '' : 'fill-current'}
+                      />{' '}
                       {launchingWorldName === w.name ? 'Launching...' : 'Join / Play'}
                     </button>
                   ) : (
                     <button
                       className={`${primary} w-full text-sm`}
-                      disabled={isBusy}
-                      onClick={() => void startWorld(w)}
+                      disabled={isBusy || launchingWorldName === w.name}
+                      onClick={() => (onPlayWorld ? onPlayWorld(w) : void startWorld(w))}
                     >
-                      <Icon name={isBusy ? 'rotate' : 'bolt'} size={14} />
-                      {isBusy ? 'Starting...' : 'Start / Wake-up'}
+                      <Icon
+                        name={isBusy || launchingWorldName === w.name ? 'rotate' : 'play'}
+                        size={13}
+                        className={isBusy || launchingWorldName === w.name ? '' : 'fill-current'}
+                      />{' '}
+                      {launchingWorldName === w.name
+                        ? 'Launching...'
+                        : isBusy
+                          ? 'Starting...'
+                          : 'Start & Play'}
                     </button>
                   )}
                   <button className={`${button} w-full`} onClick={() => setDetail(key)}>

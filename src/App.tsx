@@ -26,7 +26,7 @@ import {
   playModes,
 } from './lib/data'
 import { button } from './lib/styles'
-import type { AuthSession, Look, Notify, PlayMode, Recent } from './lib/types'
+import type { AuthSession, Look, Notify, PlayMode, Recent, World } from './lib/types'
 
 const RECENT_STORAGE_KEY = 'fpixel-recent-v1'
 
@@ -210,23 +210,153 @@ export default function App() {
 
   const user = session.profile
 
-  function play(entry: Recent) {
+  function recordRecent(entry: Recent) {
     setRecent((p) =>
       [{ ...entry, time: Date.now() }, ...p.filter((r) => !(r.name === entry.name && r.mode === entry.mode))].slice(
         0,
         3,
       ),
     )
+  }
+
+  async function handleStartAndJoinWorld(target: World) {
+    if (!session) return
+    const key = target.worldId || target.name
+    recordRecent({ worldId: target.worldId, name: target.name, mode: 'Realms', art: target.art, time: Date.now() })
+    setChoice(null)
+    setFriends(false)
+    setLaunchingWorld(target.name)
+
+    let connectAddress = target.status === 'ACTIVE' ? target.connectAddress ?? null : null
+    let startedWorld = false
+
+    if (!connectAddress) {
+      if (session.profile.isOfflinePreview || !target.worldId) {
+        setLaunchingWorld('')
+        notify(`Sign in with a live platform-core connection to start ${target.name}.`)
+        return
+      }
+      startedWorld = true
+      const maxPlayers = target.maxPlayers ?? 8
+      const idleSleep = target.idleSleepSeconds ?? 300
+      setWorlds((prev) =>
+        prev.map((w) =>
+          (w.worldId || w.name) === key
+            ? { ...w, status: 'STARTING', info: 'Waking up cloud instance...' }
+            : w,
+        ),
+      )
+      setLaunchProgress({
+        status: 'launching',
+        stage: 'Waking Cloud World',
+        message: `Starting container for ${target.name}...`,
+        progress: 2,
+        world_name: target.name,
+        connect_address: '',
+      })
+      try {
+        const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
+        connectAddress = res.world.connect_address
+        const sleepMin = Math.max(1, Math.round((res.world.idle_sleep_seconds ?? idleSleep) / 60))
+        setWorlds((prev) =>
+          prev.map((w) =>
+            (w.worldId || w.name) === key
+              ? {
+                  ...w,
+                  status: res.world.state.toUpperCase(),
+                  info:
+                    res.world.state === 'sleeping'
+                      ? `Max ${res.world.max_players} players · Auto-sleep ${sleepMin}m`
+                      : `Online · Max ${res.world.max_players ?? maxPlayers} players`,
+                  connectHost: res.world.connect_host,
+                  connectPort: res.world.connect_port,
+                  connectAddress: res.world.connect_address,
+                  owner: res.world.owner,
+                  members: res.world.members,
+                }
+              : w,
+          ),
+        )
+      } catch (err) {
+        setWorlds((prev) =>
+          prev.map((w) =>
+            (w.worldId || w.name) === key
+              ? {
+                  ...w,
+                  status: 'SLEEPING',
+                  info: `Max ${maxPlayers} players · Auto-sleep ${Math.max(1, Math.round(idleSleep / 60))}m`,
+                }
+              : w,
+          ),
+        )
+        const msg = err instanceof Error ? err.message : `Failed to start ${target.name}.`
+        setLaunchProgress({
+          status: 'error',
+          stage: 'Start failed',
+          message: msg,
+          progress: 0,
+          world_name: target.name,
+          connect_address: '',
+        })
+        setLaunchingWorld('')
+        notify(msg)
+        return
+      }
+    }
+
+    if (!connectAddress) {
+      setLaunchingWorld('')
+      notify(`${target.name} started, but no connect address was returned.`)
+      return
+    }
+
+    if (!isTauriRuntime()) {
+      setLaunchingWorld('')
+      notify(
+        startedWorld
+          ? `${target.name} is online at ${connectAddress} (launching requires the desktop app).`
+          : `Launching Minecraft is only supported in the desktop app (${connectAddress}).`,
+      )
+      return
+    }
+
+    try {
+      const result = await launchMinecraft({
+        worldName: target.name,
+        connectAddress,
+        username: user.username,
+        fpixelUuid: user.fpixel_uuid,
+        accessToken: session.accessToken,
+        registryUrl: appConfig.packagesRegistryUrl,
+      })
+      notify(`Minecraft ${result.version_id} launched (PID ${result.pid}) → ${result.connect_address}`)
+    } catch (err) {
+      setLaunchingWorld('')
+      notify(err instanceof Error ? err.message : 'Failed to launch Minecraft.')
+    }
+  }
+
+  function play(entry: Recent) {
+    if (entry.mode === 'Realms') {
+      const matched = worlds.find(
+        (w) => (entry.worldId && w.worldId === entry.worldId) || w.name === entry.name,
+      )
+      if (matched) {
+        void handleStartAndJoinWorld(matched)
+        return
+      }
+    }
+    recordRecent(entry)
     setChoice(null)
     setFriends(false)
     notify(`${entry.mode === 'Minigames' ? 'Joined' : 'Resumed'} ${entry.name} · staging`)
   }
 
-  const playChoices =
+  const playChoices: Array<{ worldId?: string; name: string; art: number; detail: string }> =
     choice === 'Minigames'
       ? games.map((g, i) => ({ name: g.name, art: i, detail: g.tag }))
       : choice === 'Realms'
-        ? worlds.map((w) => ({ ...w, detail: w.status }))
+        ? worlds.map((w) => ({ worldId: w.worldId, name: w.name, art: w.art, detail: w.status }))
         : []
 
   return (
@@ -336,6 +466,7 @@ export default function App() {
                   recent={recent}
                   invited={[]}
                   worldCount={worlds.length}
+                  launchingWorldName={launchingWorld}
                   openFriends={() => setFriends(true)}
                   choose={setChoice}
                   play={play}
@@ -352,31 +483,8 @@ export default function App() {
                   notify={notify}
                   accessToken={session?.accessToken}
                   launchingWorldName={launchingWorld}
-                  onPlayWorld={async (world) => {
-                    play({ name: world.name, mode: 'Realms', art: world.art, time: Date.now() })
-                    if (!world.connectAddress) {
-                      notify(`Start ${world.name} first to get a live connect address.`)
-                      return
-                    }
-                    if (!isTauriRuntime()) {
-                      notify(`Launching Minecraft is only supported in the desktop app (${world.connectAddress}).`)
-                      return
-                    }
-                    setLaunchingWorld(world.name)
-                    try {
-                      const result = await launchMinecraft({
-                        worldName: world.name,
-                        connectAddress: world.connectAddress,
-                        username: user.username,
-                        fpixelUuid: user.fpixel_uuid,
-                        accessToken: session.accessToken,
-                        registryUrl: appConfig.packagesRegistryUrl,
-                      })
-                      notify(`Minecraft ${result.version_id} launched (PID ${result.pid}) → ${result.connect_address}`)
-                    } catch (err) {
-                      setLaunchingWorld('')
-                      notify(err instanceof Error ? err.message : 'Failed to launch Minecraft.')
-                    }
+                  onPlayWorld={(world) => {
+                    void handleStartAndJoinWorld(world)
                   }}
                 />
               </div>
@@ -453,9 +561,9 @@ export default function App() {
             <div className="grid gap-1.5">
               {playChoices.map((v) => (
                 <button
-                  key={v.name}
+                  key={v.worldId || v.name}
                   className={`${button} justify-start! text-left`}
-                  onClick={() => play({ name: v.name, art: v.art, mode: choice, time: Date.now() })}
+                  onClick={() => play({ worldId: v.worldId, name: v.name, art: v.art, mode: choice, time: Date.now() })}
                 >
                   <SceneArt index={v.art} className="size-8 shrink-0" />
                   <span className="flex-1">{v.name}</span>

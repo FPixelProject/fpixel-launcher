@@ -11,6 +11,7 @@ export function Home({
   recent,
   invited,
   worldCount,
+  launchingWorldName,
   openFriends,
   choose,
   play,
@@ -19,6 +20,7 @@ export function Home({
   recent: Recent[]
   invited: string[]
   worldCount: number
+  launchingWorldName?: string
   openFriends: () => void
   choose: (mode: PlayMode) => void
   play: (entry: Recent) => void
@@ -99,10 +101,15 @@ export function Home({
                 </div>
                 <button
                   className={`${button} border-transparent! bg-transparent! px-1! text-ice`}
-                  aria-label={`${r.mode === 'Minigames' ? 'Join' : 'Resume'} ${r.name}`}
+                  aria-label={`${r.mode === 'Minigames' ? 'Join' : 'Play'} ${r.name}`}
+                  disabled={launchingWorldName === r.name}
                   onClick={() => play(r)}
                 >
-                  {r.mode === 'Minigames' ? 'Join' : 'Resume'}
+                  {launchingWorldName === r.name
+                    ? 'Launching...'
+                    : r.mode === 'Minigames'
+                      ? 'Join'
+                      : 'Play'}
                   <Icon name="right" size={12} />
                 </button>
               </div>
