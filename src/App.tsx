@@ -464,7 +464,7 @@ export default function App() {
                 ? {
                     ...w,
                     status: 'ACTIVE',
-                    info: `Local PC Container · ${localEndpoint.connect_address}`,
+                    info: `Local PC Server · ${localEndpoint.connect_address}`,
                     connectHost: localEndpoint.connect_host,
                     connectPort: localEndpoint.connect_port,
                     connectAddress: localEndpoint.connect_address,

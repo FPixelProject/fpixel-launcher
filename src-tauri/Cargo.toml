@@ -15,6 +15,7 @@ serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "fs", "sync", "process", "macros", "net", "io-util", "time"] }
 sha1 = "0.10"
+sha2 = "0.10"
 hex = "0.4"
 futures-util = "0.3"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
