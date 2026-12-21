@@ -186,11 +186,20 @@ export type GuestInviteApi = {
 export type MinigameMapApi = {
   map_id: string
   owner_fpixel_uuid: string
+  build_world_id: string | null
   name: string
   gamemode: string
   min_players: number
   max_players: number
   status: 'draft' | 'in_review' | 'approved' | 'rejected'
+  stage: 'building' | 'submitted' | 'live'
+  live_version: number
+  live_package_sha256: string | null
+  live_package_path: string | null
+  secondary_map_id: string | null
+  secondary_status: 'in_review' | 'rejected' | null
+  secondary_package_sha256: string | null
+  secondary_package_path: string | null
   markers: Record<string, number>
   created_at: string
   updated_at: string
@@ -473,7 +482,10 @@ export const platformApi = {
     })
   },
 
-  async startMapSession(accessToken: string, mapId: string): Promise<{ map: MinigameMapApi; session_status: string }> {
+  async startMapSession(
+    accessToken: string,
+    mapId: string,
+  ): Promise<{ map: MinigameMapApi; build_world_id: string; session_status: string }> {
     return requestPlatformJson(`/maps/${encodeURIComponent(mapId)}/start`, {
       method: 'POST',
       headers: {
@@ -483,7 +495,13 @@ export const platformApi = {
     })
   },
 
-  async submitMapForReview(accessToken: string, mapId: string): Promise<{ map: MinigameMapApi }> {
+  async submitMapForReview(
+    accessToken: string,
+    mapId: string,
+  ): Promise<{
+    map: MinigameMapApi
+    publish?: { packagePath: string; sha256: string; committed: boolean; pushed: boolean; warning?: string } | null
+  }> {
     return requestPlatformJson(`/maps/${encodeURIComponent(mapId)}/submit-review`, {
       method: 'POST',
       headers: {

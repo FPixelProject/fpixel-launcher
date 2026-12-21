@@ -19,12 +19,26 @@ const statusStyles: Record<MinigameMap['status'], { label: string; className: st
   rejected: { label: 'REJECTED', className: 'border-[#9e4d54] bg-[#3b1d24] text-[#ffb5b8]' },
 }
 
+const stageSteps: Array<{ key: MinigameMap['stage']; label: string }> = [
+  { key: 'building', label: '1. Building' },
+  { key: 'submitted', label: '2. Submitted' },
+  { key: 'live', label: '3. Live' },
+]
+
+function stageIndex(stage: MinigameMap['stage']): number {
+  if (stage === 'live') return 2
+  if (stage === 'submitted') return 1
+  return 0
+}
+
 export function MapMaker({
   accessToken,
   notify,
+  onLaunchBuildWorld,
 }: {
   accessToken?: string
   notify: Notify
+  onLaunchBuildWorld?: (buildWorldId: string, mapName: string) => void | Promise<void>
 }) {
   const [selectedMode, setSelectedMode] = useState<string>('All')
   const [maps, setMaps] = useState<MinigameMap[]>([])
@@ -74,7 +88,12 @@ export function MapMaker({
     setBusyAction('start')
     try {
       const res = await platformApi.startMapSession(accessToken, target.map_id)
-      notify(`In-game Mapmaker session ready for ${res.map.name}`)
+      setMaps((prev) => prev.map((m) => (m.map_id === res.map.map_id ? res.map : m)))
+      if (onLaunchBuildWorld && res.build_world_id) {
+        await onLaunchBuildWorld(res.build_world_id, res.map.name)
+      } else {
+        notify(`Build world ready for ${res.map.name}`)
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not start mapmaker session.')
     } finally {
@@ -88,7 +107,13 @@ export function MapMaker({
     try {
       const res = await platformApi.submitMapForReview(accessToken, target.map_id)
       setMaps((prev) => prev.map((m) => (m.map_id === res.map.map_id ? res.map : m)))
-      notify(`${res.map.name} published for review`)
+      if (res.map.secondary_map_id) {
+        notify(`Update submitted (rev ${res.map.secondary_map_id.slice(0, 8)}). Live v${res.map.live_version} stays playable.`)
+      } else if (res.publish?.warning) {
+        notify(`${res.map.name} packaged & submitted (push deferred)`)
+      } else {
+        notify(`${res.map.name} packaged & submitted to fpixel-player-maps`)
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not publish map for review.')
     } finally {
@@ -193,9 +218,34 @@ export function MapMaker({
         </h2>
         {selected ? (
           <>
+            <div className="grid grid-cols-3 gap-1" aria-label="Map lifecycle stages">
+              {stageSteps.map((step, idx) => {
+                const activeIdx = stageIndex(selected.stage)
+                const done = idx < activeIdx
+                const current = idx === activeIdx
+                return (
+                  <div
+                    key={step.key}
+                    className={`border px-1.5 py-1 text-center font-mono text-[10px] font-bold ${
+                      current
+                        ? 'border-ice bg-[#183346] text-ice'
+                        : done
+                          ? 'border-[#2c483e] bg-[#172722] text-online'
+                          : 'border-edge bg-slot text-muted'
+                    }`}
+                  >
+                    {step.label}
+                  </div>
+                )
+              })}
+            </div>
             <dl className="recess grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 bg-slot p-3 text-sm">
               <dt className="text-muted">Name</dt>
               <dd className="truncate font-bold text-white">{selected.name}</dd>
+              <dt className="text-muted">Map ID</dt>
+              <dd className="truncate font-mono text-xs text-ice" title={selected.map_id}>
+                {selected.map_id.slice(0, 8)}…
+              </dd>
               <dt className="text-muted">Gamemode</dt>
               <dd>{selected.gamemode}</dd>
               <dt className="text-muted">Players</dt>
@@ -208,30 +258,55 @@ export function MapMaker({
                   {statusStyles[selected.status].label}
                 </span>
               </dd>
+              {selected.live_version > 0 && (
+                <>
+                  <dt className="text-muted">Version</dt>
+                  <dd className="font-mono text-online">v{selected.live_version}</dd>
+                </>
+              )}
               <dt className="text-muted">Markers</dt>
               <dd className="font-mono">{Object.keys(selected.markers || {}).length}</dd>
             </dl>
+            {selected.secondary_map_id && selected.secondary_status === 'in_review' && (
+              <div className="border border-[#72532b] bg-[#322719] p-2.5 text-xs text-[#efd7a5]">
+                <div className="font-bold">Update pending approval</div>
+                <div className="mt-1 font-mono text-[11px]" title={selected.secondary_map_id}>
+                  Rev ID: {selected.secondary_map_id.slice(0, 8)}…
+                </div>
+                <p className="mt-1 text-[11px] opacity-90">
+                  Live v{selected.live_version} stays playable until approved. This revision ID is removed automatically on approval.
+                </p>
+              </div>
+            )}
             <button
               className={button}
               disabled={busyAction !== ''}
               onClick={() => void handleStart(selected)}
             >
               <Icon name="play" size={15} className="text-ice" />
-              {busyAction === 'start' ? 'Starting...' : 'Start'}
+              {busyAction === 'start' ? 'Starting...' : 'Start Build World'}
             </button>
             <button
               className={primary}
-              disabled={busyAction !== '' || selected.status === 'in_review' || selected.status === 'approved'}
+              disabled={
+                busyAction !== '' ||
+                selected.stage === 'submitted' ||
+                (selected.stage === 'live' && selected.secondary_status === 'in_review')
+              }
               onClick={() => void handlePublishForReview(selected)}
             >
               {busyAction === 'review'
-                ? 'Publishing...'
-                : selected.status === 'in_review'
+                ? 'Packaging...'
+                : selected.stage === 'submitted'
                   ? 'In Review'
-                  : 'Publish for Review'}
+                  : selected.stage === 'live' && selected.secondary_status === 'in_review'
+                    ? 'Update In Review'
+                    : selected.stage === 'live'
+                      ? 'Submit Update'
+                      : 'Publish for Review'}
             </button>
             <p className="text-xs text-muted">
-              Manage your maps here and open the in-game Mapmaker tool to edit blocks and markers.
+              New maps create a singleplayer build world. Submitting packages your map to fpixel-player-maps for review.
             </p>
           </>
         ) : (

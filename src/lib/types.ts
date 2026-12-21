@@ -90,15 +90,25 @@ export type GuestInvite = {
 }
 
 export type MinigameMapStatus = 'draft' | 'in_review' | 'approved' | 'rejected'
+export type MinigameMapStage = 'building' | 'submitted' | 'live'
 
 export type MinigameMap = {
   map_id: string
   owner_fpixel_uuid: string
+  build_world_id: string | null
   name: string
   gamemode: string
   min_players: number
   max_players: number
   status: MinigameMapStatus
+  stage: MinigameMapStage
+  live_version: number
+  live_package_sha256: string | null
+  live_package_path: string | null
+  secondary_map_id: string | null
+  secondary_status: 'in_review' | 'rejected' | null
+  secondary_package_sha256: string | null
+  secondary_package_path: string | null
   markers: Record<string, number>
   created_at: string
   updated_at: string

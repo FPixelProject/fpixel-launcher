@@ -842,7 +842,26 @@ export default function App() {
                 <Controls notify={notify} binds={binds} setBinds={setBinds} device={device} setDevice={setDevice} />
               </div>
               <div hidden={page !== 4}>
-                <MapMaker accessToken={session?.accessToken} notify={notify} />
+                <MapMaker
+                  accessToken={session?.accessToken}
+                  notify={notify}
+                  onLaunchBuildWorld={async (buildWorldId, mapName) => {
+                    if (!session || session.profile.isOfflinePreview) return
+                    try {
+                      const list = await platformApi.getCloudWorlds(session.accessToken)
+                      const mapped = list.worlds.map(mapCloudWorldApi)
+                      setWorlds(mapped)
+                      const buildWorld = mapped.find((w) => w.worldId === buildWorldId)
+                      if (buildWorld) {
+                        await handleStartAndJoinWorld(buildWorld, 'Singleplayer')
+                      } else {
+                        notify(`Build world ready for ${mapName}`)
+                      }
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : `Could not launch build world for ${mapName}.`)
+                    }
+                  }}
+                />
               </div>
               <div hidden={page !== 5} className="h-full">
                 <Packages notify={notify} />
