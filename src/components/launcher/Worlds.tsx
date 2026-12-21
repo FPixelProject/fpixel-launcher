@@ -27,7 +27,11 @@ function formatTemplate(templateId: string): string {
 function formatWorldInfo(state: string, maxPlayers: number, idleSleepSeconds: number): string {
   const sleepMin = Math.max(1, Math.round(idleSleepSeconds / 60))
   const upper = state.toUpperCase()
-  if (upper === 'SLEEPING') return `Max ${maxPlayers} players · Auto-sleep ${sleepMin}m`
+  if (upper === 'SLEEPING') {
+    return idleSleepSeconds === 0
+      ? `Max ${maxPlayers} players · Auto-sleep off`
+      : `Max ${maxPlayers} players · Auto-sleep ${sleepMin}m`
+  }
   if (upper === 'STARTING') return 'Waking up cloud instance...'
   if (upper === 'SAVING') return 'Saving snapshot...'
   return `Online · Max ${maxPlayers} players`
@@ -59,14 +63,17 @@ function buildRoleList(world: World): WorldMember[] {
 }
 
 function sleepSecondsToLabel(seconds?: number): string {
+  if (seconds === undefined || seconds === 300) return '5m'
   if (seconds === 0) return 'Never'
+  if (seconds === 600) return '10m'
   if (seconds === 900) return '15m'
   if (seconds === 1800) return '30m'
-  return '5m'
+  return `${Math.max(1, Math.round(seconds / 60))}m`
 }
 
 function sleepLabelToSeconds(label: string): number {
   if (label === 'Never') return 0
+  if (label === '10m') return 600
   if (label === '15m') return 900
   if (label === '30m') return 1800
   return 300
@@ -117,7 +124,7 @@ function WorldSettings({
           [
             { key: 'gamemode', name: 'Gamemode', values: ['Survival', 'Creative', 'Adventure', 'Spectator'] },
             { key: 'difficulty', name: 'Difficulty', values: ['Peaceful', 'Easy', 'Normal', 'Hard'] },
-            { key: 'sleep', name: 'Auto-Sleep Timeout', values: ['5m', '15m', '30m', 'Never'] },
+            { key: 'sleep', name: 'Auto-Sleep Timeout', values: ['5m', '10m', '15m', '30m', 'Never'] },
           ] as const
         ).map((f) => (
           <label key={f.key} className={`grid gap-1 text-sm ${f.key === 'sleep' ? 'col-span-2' : ''}`}>

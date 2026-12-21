@@ -37,7 +37,9 @@ function mapCloudWorldApi(w: CloudWorldApi): World {
   const upper = w.state.toUpperCase()
   const info =
     upper === 'SLEEPING'
-      ? `Max ${w.max_players} players · Auto-sleep ${sleepMin}m`
+      ? w.idle_sleep_seconds === 0
+        ? `Max ${w.max_players} players · Auto-sleep off`
+        : `Max ${w.max_players} players · Auto-sleep ${sleepMin}m`
       : upper === 'STARTING'
         ? 'Waking up cloud instance...'
         : upper === 'SAVING'
@@ -75,11 +77,13 @@ function mapCloudWorldApi(w: CloudWorldApi): World {
           sleep:
             w.idle_sleep_seconds === 0
               ? 'Never'
-              : w.idle_sleep_seconds === 900
-                ? '15m'
-                : w.idle_sleep_seconds === 1800
-                  ? '30m'
-                  : '5m',
+              : w.idle_sleep_seconds === 600
+                ? '10m'
+                : w.idle_sleep_seconds === 900
+                  ? '15m'
+                  : w.idle_sleep_seconds === 1800
+                    ? '30m'
+                    : '5m',
           pvp: w.settings.pvp ?? defaultRules.pvp,
           keep: w.settings.keep_inventory ?? defaultRules.keep,
           grief: w.settings.mob_griefing ?? defaultRules.grief,
@@ -526,11 +530,13 @@ export default function App() {
         sleep:
           w.idleSleepSeconds === 0
             ? 'Never'
-            : w.idleSleepSeconds === 900
-              ? '15m'
-              : w.idleSleepSeconds === 1800
-                ? '30m'
-                : '5m',
+            : w.idleSleepSeconds === 600
+              ? '10m'
+              : w.idleSleepSeconds === 900
+                ? '15m'
+                : w.idleSleepSeconds === 1800
+                  ? '30m'
+                  : '5m',
       },
     )
   }
@@ -546,11 +552,13 @@ export default function App() {
     const idleSleepSeconds =
       soloDraftRules.sleep === 'Never'
         ? 0
-        : soloDraftRules.sleep === '15m'
-          ? 900
-          : soloDraftRules.sleep === '30m'
-            ? 1800
-            : 300
+        : soloDraftRules.sleep === '10m'
+          ? 600
+          : soloDraftRules.sleep === '15m'
+            ? 900
+            : soloDraftRules.sleep === '30m'
+              ? 1800
+              : 300
     setSavingSolo(true)
     try {
       const res = await platformApi.updateCloudWorld(session.accessToken, editingSolo.worldId, {
@@ -1110,6 +1118,7 @@ export default function App() {
                   onChange={(e) => setSoloDraftRules((r) => ({ ...r, sleep: e.target.value }))}
                 >
                   <option>5m</option>
+                  <option>10m</option>
                   <option>15m</option>
                   <option>30m</option>
                   <option>Never</option>
