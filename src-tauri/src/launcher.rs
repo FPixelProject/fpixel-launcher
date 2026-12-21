@@ -37,6 +37,17 @@ pub struct LaunchProgressEvent {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct MinecraftExitedEvent {
+    pub pid: u32,
+    pub world_name: String,
+    pub version_id: String,
+    pub exit_code: Option<i32>,
+    pub crashed: bool,
+    pub crash_summary: Option<String>,
+    pub crash_report_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct LaunchStatusSnapshot {
     pub status: String,
     pub stage: String,
@@ -544,6 +555,68 @@ async fn wait_for_minecraft_server(connect_address: &str, timeout_secs: u64) -> 
     Err(format!(
         "Timed out waiting for Minecraft server at {connect_address} to become ready ({timeout_secs}s)."
     ))
+}
+
+fn classify_minecraft_exit(exit_code: Option<i32>, success: bool) -> bool {
+    if success {
+        return false;
+    }
+    !matches!(exit_code, Some(0))
+}
+
+fn collect_crash_context(
+    instance_dir: &Path,
+    launched_at: std::time::SystemTime,
+    stderr_tail: &str,
+) -> (Option<String>, Option<String>) {
+    // 1. Prefer the newest crash report created during this launch session.
+    let crash_dir = instance_dir.join("crash-reports");
+    if let Ok(entries) = std::fs::read_dir(&crash_dir) {
+        let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(modified) = meta.modified() {
+                    if modified >= launched_at {
+                        match &newest {
+                            Some((best_time, _)) if modified <= *best_time => {}
+                            _ => newest = Some((modified, path)),
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, report_path)) = newest {
+            if let Ok(content) = std::fs::read_to_string(&report_path) {
+                let summary: String = content.chars().take(3500).collect();
+                return (Some(summary), Some(report_path.display().to_string()));
+            }
+        }
+    }
+
+    // 2. Fall back to JVM stderr tail if anything was emitted.
+    let trimmed_stderr = stderr_tail.trim();
+    if !trimmed_stderr.is_empty() {
+        let summary: String = trimmed_stderr.chars().take(3500).collect();
+        return (Some(summary), None);
+    }
+
+    // 3. Fall back to the tail of logs/latest.log.
+    let latest_log = instance_dir.join("logs").join("latest.log");
+    if let Ok(content) = std::fs::read_to_string(&latest_log) {
+        let lines: Vec<&str> = content.lines().collect();
+        let start = lines.len().saturating_sub(40);
+        let tail = lines[start..].join("\n");
+        if !tail.trim().is_empty() {
+            let summary: String = tail.chars().take(3500).collect();
+            return (Some(summary), Some(latest_log.display().to_string()));
+        }
+    }
+
+    (None, None)
 }
 
 async fn run_java_check() -> JavaInfo {
@@ -1102,16 +1175,35 @@ async fn execute_launch(
         authlib_agent,
     );
 
-    let child = tokio::process::Command::new("java")
+    let launched_at = std::time::SystemTime::now();
+    let mut child = tokio::process::Command::new("java")
         .args(&jvm_and_game_args)
         .current_dir(&instance_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to spawn Minecraft JVM process: {e}"))?;
 
     let pid = child.id().unwrap_or(0);
+    let stderr_pipe = child.stderr.take();
+    let stderr_handle = tokio::spawn(async move {
+        let mut buf: Vec<u8> = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let mut chunk = [0u8; 1024];
+            while let Ok(n) = pipe.read(&mut chunk).await {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > 4096 {
+                    let drop_count = buf.len() - 4096;
+                    buf.drain(0..drop_count);
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
 
     set_progress(
         app,
@@ -1126,6 +1218,92 @@ async fn execute_launch(
         Some(mc_dir.display().to_string()),
     )
     .await;
+
+    let app_handle = app.clone();
+    let watch_world = world_name.to_string();
+    let watch_version = detail.id.clone();
+    let watch_connect = connect_address.to_string();
+    let watch_instance_dir = instance_dir.clone();
+    tokio::spawn(async move {
+        let wait_result = child.wait().await;
+        let stderr_tail = stderr_handle.await.unwrap_or_default();
+
+        let (exit_code, success) = match wait_result {
+            Ok(status) => (status.code(), status.success()),
+            Err(_) => (None, false),
+        };
+        let crashed = classify_minecraft_exit(exit_code, success);
+
+        let (crash_summary, crash_report_path) = if crashed {
+            collect_crash_context(&watch_instance_dir, launched_at, &stderr_tail)
+        } else {
+            (None, None)
+        };
+
+        let launcher_state = app_handle.state::<LauncherState>();
+        {
+            let mut snapshot = launcher_state.inner.lock().await;
+            if snapshot.pid == Some(pid) {
+                snapshot.pid = None;
+            }
+            if crashed {
+                snapshot.status = "error".to_string();
+                snapshot.stage = "Crashed".to_string();
+                snapshot.message = format!(
+                    "Minecraft {} crashed (exit code: {}).",
+                    watch_version,
+                    exit_code.map_or_else(|| "unknown".to_string(), |c| c.to_string())
+                );
+                snapshot.progress = 0;
+            } else {
+                snapshot.status = "idle".to_string();
+                snapshot.stage = "Closed".to_string();
+                snapshot.message = format!("Minecraft {} closed.", watch_version);
+                snapshot.progress = 0;
+            }
+        }
+
+        let _ = app_handle.emit(
+            "launch-progress",
+            LaunchProgressEvent {
+                status: if crashed { "error" } else { "idle" }.to_string(),
+                stage: if crashed { "Crashed" } else { "Closed" }.to_string(),
+                message: if crashed {
+                    format!(
+                        "Minecraft {} crashed (exit code: {}).",
+                        watch_version,
+                        exit_code.map_or_else(|| "unknown".to_string(), |c| c.to_string())
+                    )
+                } else {
+                    format!("Minecraft {} closed.", watch_version)
+                },
+                progress: 0,
+                world_name: watch_world.clone(),
+                connect_address: watch_connect,
+            },
+        );
+
+        if crashed {
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }
+
+        let _ = app_handle.emit(
+            "minecraft-exited",
+            MinecraftExitedEvent {
+                pid,
+                world_name: watch_world,
+                version_id: watch_version,
+                exit_code,
+                crashed,
+                crash_summary,
+                crash_report_path,
+            },
+        );
+    });
 
     Ok(LaunchResult {
         pid,
@@ -1212,5 +1390,36 @@ mod tests {
             args.first().map(String::as_str),
             Some("-javaagent:/mc/libraries/authlib-injector-1.2.8.jar=http://127.0.0.1:3000")
         );
+    }
+
+    #[test]
+    fn classifies_clean_exit_vs_crash() {
+        assert!(!classify_minecraft_exit(Some(0), true));
+        assert!(classify_minecraft_exit(Some(1), false));
+        assert!(classify_minecraft_exit(Some(137), false));
+        assert!(classify_minecraft_exit(None, false));
+    }
+
+    #[test]
+    fn collects_newest_crash_report_or_stderr_fallback() {
+        let tmp = std::env::temp_dir().join(format!("fpixel-crash-test-{}", std::process::id()));
+        let crash_dir = tmp.join("crash-reports");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&crash_dir).unwrap();
+
+        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(2);
+        let report_file = crash_dir.join("crash-2026-test.txt");
+        std::fs::write(&report_file, "---- Minecraft Crash Report ----\nNullPointerException").unwrap();
+
+        let (summary, path) = collect_crash_context(&tmp, before, "fallback stderr");
+        assert!(summary.unwrap().contains("NullPointerException"));
+        assert!(path.unwrap().contains("crash-2026-test.txt"));
+
+        let _ = std::fs::remove_dir_all(&crash_dir);
+        let (fallback, fallback_path) = collect_crash_context(&tmp, before, "fatal jvm error");
+        assert_eq!(fallback.as_deref(), Some("fatal jvm error"));
+        assert!(fallback_path.is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

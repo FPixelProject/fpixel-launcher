@@ -16,7 +16,14 @@ import { SceneArt } from './components/ui/SceneArt'
 import { WindowControls } from './components/ui/WindowControls'
 import { clearStoredSession, createDevOfflineSession, loadStoredSession, refreshStoredProfile } from './lib/auth'
 import { platformApi, appConfig, type CloudWorldApi } from './lib/config'
-import { isTauriRuntime, launchMinecraft, listenLaunchProgress, type LaunchProgressEvent } from './lib/launcher'
+import {
+  isTauriRuntime,
+  launchMinecraft,
+  listenLaunchProgress,
+  listenMinecraftExited,
+  type LaunchProgressEvent,
+  type MinecraftExitedEvent,
+} from './lib/launcher'
 import {
   defaultRules,
   descriptions,
@@ -119,6 +126,7 @@ export default function App() {
   const [savingSolo, setSavingSolo] = useState(false)
   const [launchProgress, setLaunchProgress] = useState<LaunchProgressEvent | null>(null)
   const [launchingWorld, setLaunchingWorld] = useState('')
+  const [crashReport, setCrashReport] = useState<MinecraftExitedEvent | null>(null)
   const [profile, setProfile] = useState(false)
   const [choice, setChoice] = useState<PlayMode | null>(null)
   const [recent, setRecent] = useState<Recent[]>(() => {
@@ -172,7 +180,7 @@ export default function App() {
     let unlisten: (() => void) | null = null
     void listenLaunchProgress((payload) => {
       setLaunchProgress(payload)
-      if (payload.status === 'running' || payload.status === 'error') {
+      if (payload.status === 'running' || payload.status === 'error' || payload.status === 'idle') {
         setLaunchingWorld('')
       }
     }).then((fn) => {
@@ -182,6 +190,25 @@ export default function App() {
       if (unlisten) unlisten()
     }
   }, [])
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null
+    void listenMinecraftExited((payload) => {
+      setLaunchingWorld('')
+      if (payload.crashed) {
+        setCrashReport(payload)
+        notify('Minecraft crashed unexpectedly.')
+      } else {
+        setLaunchProgress(null)
+        notify('Minecraft closed.')
+      }
+    }).then((fn) => {
+      unlisten = fn
+    })
+    return () => {
+      if (unlisten) unlisten()
+    }
+  }, [notify])
 
   const refreshGuestInvites = useCallback(async () => {
     if (!session || session.profile.isOfflinePreview) {
@@ -1187,6 +1214,110 @@ export default function App() {
                   <Icon name="play" size={12} className="fill-current" /> Play World
                 </button>
               </div>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {crashReport && (
+        <Modal
+          title="Minecraft Crashed — Bug Report"
+          wide
+          close={() => {
+            setCrashReport(null)
+            setLaunchProgress(null)
+          }}
+        >
+          <div className="grid gap-3">
+            <div className="border border-[#9e4d54] bg-[#3b1d24] p-3 text-sm text-[#ffc4c7]">
+              <strong>Minecraft {crashReport.version_id}</strong> stopped unexpectedly while playing{' '}
+              <strong>{crashReport.world_name || 'your world'}</strong> (exit code:{' '}
+              <span className="font-mono">{crashReport.exit_code ?? 'unknown'}</span>).
+            </div>
+            <dl className="recess grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 bg-slot p-3 text-xs">
+              <dt className="text-muted">Version</dt>
+              <dd className="font-mono text-white">{crashReport.version_id}</dd>
+              <dt className="text-muted">World</dt>
+              <dd className="text-white">{crashReport.world_name || '—'}</dd>
+              <dt className="text-muted">Exit Code</dt>
+              <dd className="font-mono text-[#ffc4c7]">{crashReport.exit_code ?? 'unknown'}</dd>
+              <dt className="text-muted">PID</dt>
+              <dd className="font-mono text-muted">{crashReport.pid}</dd>
+              {crashReport.crash_report_path && (
+                <>
+                  <dt className="text-muted">Report File</dt>
+                  <dd className="break-all font-mono text-ice">{crashReport.crash_report_path}</dd>
+                </>
+              )}
+            </dl>
+            {crashReport.crash_summary && (
+              <pre className="recess max-h-56 overflow-auto bg-[#0f1014] p-3 font-mono text-[11px] whitespace-pre-wrap text-[#d6d8e0]">
+                {crashReport.crash_summary}
+              </pre>
+            )}
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                className={button}
+                onClick={async () => {
+                  const markdown = [
+                    `### Minecraft Crash Report`,
+                    `- **Version:** ${crashReport.version_id}`,
+                    `- **World:** ${crashReport.world_name || '—'}`,
+                    `- **Exit code:** ${crashReport.exit_code ?? 'unknown'}`,
+                    crashReport.crash_report_path
+                      ? `- **Report file:** \`${crashReport.crash_report_path}\``
+                      : null,
+                    ``,
+                    crashReport.crash_summary
+                      ? `\`\`\`\n${crashReport.crash_summary}\n\`\`\``
+                      : `_No crash report or stderr output captured._`,
+                  ]
+                    .filter((line) => line !== null)
+                    .join('\n')
+                  try {
+                    await navigator.clipboard.writeText(markdown)
+                    notify('Bug report copied to clipboard.')
+                  } catch {
+                    notify('Could not access clipboard.')
+                  }
+                }}
+              >
+                Copy Bug Report
+              </button>
+              <a
+                className={primary}
+                target="_blank"
+                rel="noreferrer"
+                href={`https://github.com/FPixelProject/fpixel-launcher/issues/new?title=${encodeURIComponent(
+                  `[Crash] MC ${crashReport.version_id} exited with code ${crashReport.exit_code ?? 'unknown'}`,
+                )}&body=${encodeURIComponent(
+                  [
+                    `Version: ${crashReport.version_id}`,
+                    `World: ${crashReport.world_name || '—'}`,
+                    `Exit code: ${crashReport.exit_code ?? 'unknown'}`,
+                    crashReport.crash_report_path ? `Report file: ${crashReport.crash_report_path}` : '',
+                    '',
+                    crashReport.crash_summary
+                      ? `\`\`\`\n${crashReport.crash_summary.slice(0, 1200)}\n\`\`\``
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n'),
+                )}`}
+              >
+                Report on GitHub
+              </a>
+              <button
+                type="button"
+                className={button}
+                onClick={() => {
+                  setCrashReport(null)
+                  setLaunchProgress(null)
+                }}
+              >
+                Close
+              </button>
             </div>
           </div>
         </Modal>

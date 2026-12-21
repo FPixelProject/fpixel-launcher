@@ -16,6 +16,16 @@ export type LaunchProgressEvent = {
   connect_address: string
 }
 
+export type MinecraftExitedEvent = {
+  pid: number
+  world_name: string
+  version_id: string
+  exit_code: number | null
+  crashed: boolean
+  crash_summary: string | null
+  crash_report_path: string | null
+}
+
 export type LaunchResult = {
   pid: number
   version_id: string
@@ -79,6 +89,17 @@ export async function listenLaunchProgress(
     return null
   }
   return listen<LaunchProgressEvent>('launch-progress', (event) => {
+    handler(event.payload)
+  })
+}
+
+export async function listenMinecraftExited(
+  handler: (event: MinecraftExitedEvent) => void,
+): Promise<UnlistenFn | null> {
+  if (!isTauriRuntime()) {
+    return null
+  }
+  return listen<MinecraftExitedEvent>('minecraft-exited', (event) => {
     handler(event.payload)
   })
 }
