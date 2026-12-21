@@ -7,6 +7,11 @@ import { Icon } from '../ui/Icon'
 import { Modal } from '../ui/Modal'
 import { SectionTitle } from '../ui/SectionTitle'
 
+const mapMakerGames = [
+  ...games,
+  { name: 'Skywars', count: 0, color: '#60a5fa', tag: 'SKY PVP' },
+]
+
 const statusStyles: Record<MinigameMap['status'], { label: string; className: string }> = {
   draft: { label: 'DRAFT', className: 'border-edge bg-slot text-muted' },
   in_review: { label: 'IN REVIEW', className: 'border-[#72532b] bg-[#322719] text-gold' },
@@ -91,7 +96,7 @@ export function MapMaker({
     }
   }
 
-  const filterModes = ['All', ...games.map((g) => g.name)]
+  const filterModes = ['All', ...mapMakerGames.map((g) => g.name)]
 
   return (
     <div className="grid items-start gap-3 lg:grid-cols-[200px_minmax(0,1fr)_260px]">
@@ -99,7 +104,7 @@ export function MapMaker({
         <SectionTitle icon="grid" title="Gamemodes" />
         <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-1">
           {filterModes.map((mode) => {
-            const gameInfo = games.find((g) => g.name === mode)
+            const gameInfo = mapMakerGames.find((g) => g.name === mode)
             const active = selectedMode === mode
             return (
               <button
@@ -280,9 +285,9 @@ export function MapMaker({
               <select
                 name="gamemode"
                 className={field}
-                defaultValue={selectedMode === 'All' ? games[0].name : selectedMode}
+                defaultValue={selectedMode === 'All' ? mapMakerGames[0].name : selectedMode}
               >
-                {games.map((g) => (
+                {mapMakerGames.map((g) => (
                   <option key={g.name}>{g.name}</option>
                 ))}
               </select>
