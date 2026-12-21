@@ -849,8 +849,8 @@ export default function App() {
         className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-edge bg-[#19191e] px-2.5 py-1.5 sm:px-4"
       >
         <div className="pointer-events-none flex items-center gap-2.5">
-          <div className="bevel grid size-9 place-items-center bg-[#153449] text-ice">
-            <Icon name="cube" size={22} />
+          <div className="bevel grid size-9 place-items-center bg-[#181624] p-1">
+            <img src="/fpixel/icon.png" alt="FPixel" className="size-7 object-contain" draggable={false} />
           </div>
           <span className="text-[22px] leading-none font-bold tracking-tight">
             FPixel<span className="ml-1.5 font-mono text-sm text-ice">v3</span>
