@@ -1,14 +1,33 @@
-import { useEffect, useRef, useState } from 'react'
-import { platformApi } from '../../lib/config'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { appConfig, platformApi } from '../../lib/config'
 import { avatarPalettes } from '../../lib/data'
 import { button, panel, primary } from '../../lib/styles'
 import type { Look, Notify } from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
-import { Doll } from '../ui/Doll'
 import { Icon } from '../ui/Icon'
 import { SectionTitle } from '../ui/SectionTitle'
+import { SkinViewer3D } from '../ui/SkinViewer3D'
 
 const MAX_PNG_BYTES = 64 * 1024
+
+function resolveTextureUrl(url: string | null | undefined): string {
+  if (!url) return ''
+  if (url.startsWith('data:')) return url
+  const apiBase = appConfig.platformApiUrl.replace(/\/+$/, '')
+  const match = url.match(/\/textures\/(skin|cape)\/[^?#]+/)
+  if (match) {
+    try {
+      const parsed = new URL(url)
+      const apiOrigin = new URL(apiBase).origin
+      if (parsed.origin !== apiOrigin) {
+        return `${apiBase}${parsed.pathname}`
+      }
+    } catch {
+      return `${apiBase}${match[0]}`
+    }
+  }
+  return url
+}
 
 function stripDataUrlPrefix(value: string): string {
   const idx = value.indexOf(',')
@@ -210,6 +229,16 @@ export function Studio({
   const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(false)
 
+  const presetSkinDataUrl = useMemo(() => {
+    try {
+      return `data:image/png;base64,${renderPresetTo64x64PngBase64(preset, slim)}`
+    } catch {
+      return ''
+    }
+  }, [preset, slim])
+
+  const activeSkinUrl = skin.url || presetSkinDataUrl
+
   useEffect(() => {
     if (!accessToken || accessToken === 'dev-offline-preview-token') return
     let active = true
@@ -219,11 +248,13 @@ export function Studio({
       .then((res) => {
         if (!active) return
         setSlim(res.skin_model === 'slim')
-        if (res.skin_url) {
-          setSkin({ name: 'Saved FPixel skin', url: res.skin_url })
+        const resolvedSkin = resolveTextureUrl(res.skin_url)
+        const resolvedCape = resolveTextureUrl(res.cape_url)
+        if (resolvedSkin) {
+          setSkin({ name: 'Saved FPixel skin', url: resolvedSkin })
         }
-        if (res.cape_url) {
-          setCape({ name: 'Saved FPixel cape', url: res.cape_url })
+        if (resolvedCape) {
+          setCape({ name: 'Saved FPixel cape', url: resolvedCape })
         }
       })
       .catch(() => {
@@ -305,19 +336,21 @@ export function Studio({
         cape_png_base64: capeBase64,
       })
 
-      if (res.skin_url) {
-        setSkin({ name: skin.name || 'Saved FPixel skin', url: res.skin_url })
+      const resolvedSkin = resolveTextureUrl(res.skin_url)
+      const resolvedCape = resolveTextureUrl(res.cape_url)
+      if (resolvedSkin) {
+        setSkin({ name: skin.name || 'Saved FPixel skin', url: resolvedSkin })
       }
-      if (res.cape_url) {
-        setCape({ name: cape.name || 'Saved FPixel cape', url: res.cape_url })
+      if (resolvedCape) {
+        setCape({ name: cape.name || 'Saved FPixel cape', url: resolvedCape })
       } else {
         setCape({ name: '', url: '' })
       }
       save({
         preset,
         slim: res.skin_model === 'slim',
-        skin: res.skin_url || '',
-        cape: res.cape_url || '',
+        skin: resolvedSkin,
+        cape: resolvedCape,
       })
       notify('Skin saved to your FPixel account! Restart Minecraft to see it in-game.')
     } catch (err) {
@@ -335,9 +368,19 @@ export function Studio({
           title="Character Preview"
           detail={loading ? 'LOADING...' : slim ? 'SLIM MODEL' : 'CLASSIC MODEL'}
         />
-        <div className="recess grid h-[clamp(166px,34dvh,310px)] place-items-center overflow-hidden bg-[#171f2a] bg-[radial-gradient(ellipse_at_center,#31485a,transparent_64%),linear-gradient(#31425255_1px,transparent_1px),linear-gradient(90deg,#31425255_1px,transparent_1px)] bg-size-[auto,24px_24px,24px_24px] [&_svg[role=img]]:h-[clamp(145px,30dvh,222px)]">
-          <Doll preset={preset} slim={slim} spin={spin} walk={walk} angle={angle} skin={skin.url} cape={cape.url} />
+        <div className="recess grid h-[clamp(220px,38dvh,340px)] place-items-center overflow-hidden bg-[#171f2a] bg-[radial-gradient(ellipse_at_center,#31485a,transparent_64%),linear-gradient(#31425255_1px,transparent_1px),linear-gradient(90deg,#31425255_1px,transparent_1px)] bg-size-[auto,24px_24px,24px_24px]">
+          <SkinViewer3D
+            skinUrl={activeSkinUrl}
+            capeUrl={cape.url}
+            slim={slim}
+            spin={spin}
+            walk={walk}
+            angle={angle}
+          />
         </div>
+        <p className="mt-2 font-mono text-xs text-muted">
+          Drag to orbit 3D · saved to FPixel account
+        </p>
         <label className="mt-4 flex flex-wrap items-center gap-3 text-sm">
           Rotation{' '}
           <input
