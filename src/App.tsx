@@ -21,6 +21,7 @@ import {
   launchMinecraft,
   listenLaunchProgress,
   listenMinecraftExited,
+  startLocalSingleplayerWorld,
   type LaunchProgressEvent,
   type MinecraftExitedEvent,
 } from './lib/launcher'
@@ -411,31 +412,68 @@ export default function App() {
       )
     }, 2500)
     try {
-      const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
-      window.clearInterval(progressTimer)
-      connectAddress = res.world.connect_address
-      proxyAddress = res.proxy_address ?? null
-      proxyTransferred = res.proxy_transferred === true
-      const sleepMin = Math.max(1, Math.round((res.world.idle_sleep_seconds ?? idleSleep) / 60))
-      setWorlds((prev) =>
-        prev.map((w) =>
-          (w.worldId || w.name) === key
-            ? {
-                ...w,
-                status: res.world.state.toUpperCase(),
-                info:
-                  res.world.state === 'sleeping'
-                    ? `Max ${res.world.max_players} players · Auto-sleep ${sleepMin}m`
-                    : `Online · Max ${res.world.max_players ?? maxPlayers} players`,
-                connectHost: res.world.connect_host,
-                connectPort: res.world.connect_port,
-                connectAddress: res.world.connect_address,
-                owner: res.world.owner,
-                members: res.world.members,
-              }
-            : w,
-        ),
-      )
+      const useLocalPcDocker =
+        isSingleplayer && isTauriRuntime() && !target.name.startsWith('[Map] ')
+      if (useLocalPcDocker) {
+        const templateId =
+          target.type === 'Void Arena'
+            ? 'void_arena'
+            : target.type === 'Creative Flat'
+              ? 'creative_plot'
+              : 'survival_base'
+        const localEndpoint = await startLocalSingleplayerWorld({
+          worldId: target.worldId,
+          templateId,
+          seed: target.seed ?? null,
+          gamemode: target.rules?.gamemode,
+          difficulty: target.rules?.difficulty,
+          pvp: target.rules?.pvp,
+        })
+        window.clearInterval(progressTimer)
+        connectAddress = localEndpoint.connect_address
+        proxyAddress = null
+        proxyTransferred = false
+        setWorlds((prev) =>
+          prev.map((w) =>
+            (w.worldId || w.name) === key
+              ? {
+                  ...w,
+                  status: 'ACTIVE',
+                  info: `Local PC Container · ${localEndpoint.connect_address}`,
+                  connectHost: localEndpoint.connect_host,
+                  connectPort: localEndpoint.connect_port,
+                  connectAddress: localEndpoint.connect_address,
+                }
+              : w,
+          ),
+        )
+      } else {
+        const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
+        window.clearInterval(progressTimer)
+        connectAddress = res.world.connect_address
+        proxyAddress = res.proxy_address ?? null
+        proxyTransferred = res.proxy_transferred === true
+        const sleepMin = Math.max(1, Math.round((res.world.idle_sleep_seconds ?? idleSleep) / 60))
+        setWorlds((prev) =>
+          prev.map((w) =>
+            (w.worldId || w.name) === key
+              ? {
+                  ...w,
+                  status: res.world.state.toUpperCase(),
+                  info:
+                    res.world.state === 'sleeping'
+                      ? `Max ${res.world.max_players} players · Auto-sleep ${sleepMin}m`
+                      : `Online · Max ${res.world.max_players ?? maxPlayers} players`,
+                  connectHost: res.world.connect_host,
+                  connectPort: res.world.connect_port,
+                  connectAddress: res.world.connect_address,
+                  owner: res.world.owner,
+                  members: res.world.members,
+                }
+              : w,
+          ),
+        )
+      }
     } catch (err) {
       window.clearInterval(progressTimer)
       setWorlds((prev) =>

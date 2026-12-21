@@ -103,3 +103,48 @@ export async function listenMinecraftExited(
     handler(event.payload)
   })
 }
+
+export type LocalWorldEndpoint = {
+  world_id: string
+  container_name: string
+  connect_host: string
+  connect_port: number
+  connect_address: string
+  world_dir: string
+}
+
+export type LocalWorldStartParams = {
+  worldId: string
+  templateId?: string
+  seed?: string | null
+  gamemode?: string
+  difficulty?: string
+  pvp?: boolean
+  runtimeImage?: string
+}
+
+export async function startLocalSingleplayerWorld(
+  params: LocalWorldStartParams,
+): Promise<LocalWorldEndpoint> {
+  if (!isTauriRuntime()) {
+    throw new Error('Local singleplayer containers are only supported in the FPixel desktop app.')
+  }
+  return invoke<LocalWorldEndpoint>('start_local_singleplayer_world', {
+    request: {
+      world_id: params.worldId,
+      template_id: params.templateId || null,
+      seed: params.seed || null,
+      gamemode: params.gamemode || null,
+      difficulty: params.difficulty || null,
+      pvp: typeof params.pvp === 'boolean' ? params.pvp : null,
+      runtime_image: params.runtimeImage || null,
+    },
+  })
+}
+
+export async function stopLocalSingleplayerWorld(worldId: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    return
+  }
+  await invoke('stop_local_singleplayer_world', { worldId })
+}
