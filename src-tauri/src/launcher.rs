@@ -4,6 +4,7 @@ use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -77,6 +78,13 @@ impl Default for LaunchStatusSnapshot {
 #[derive(Default)]
 pub struct LauncherState {
     pub inner: Mutex<LaunchStatusSnapshot>,
+    pub suppressed_exit_pid: AtomicU32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServerListEntry {
+    pub name: String,
+    pub ip: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -89,6 +97,10 @@ pub struct LaunchRequest {
     pub access_token: String,
     pub registry_url: Option<String>,
     pub platform_api_url: Option<String>,
+    #[serde(default)]
+    pub relaunch_if_running: bool,
+    #[serde(default)]
+    pub server_list: Vec<ServerListEntry>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -295,6 +307,147 @@ fn is_pid_alive(pid: u32) -> bool {
             .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
             .unwrap_or(false)
     }
+}
+
+async fn terminate_pid(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let pid_str = pid.to_string();
+        let _ = tokio::process::Command::new("kill")
+            .args(["-TERM", &pid_str])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            if !is_pid_alive(pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        if is_pid_alive(pid) {
+            let _ = tokio::process::Command::new("kill")
+                .args(["-KILL", &pid_str])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    #[cfg(windows)]
+    {
+        let pid_str = pid.to_string();
+        let ok = tokio::process::Command::new("taskkill")
+            .args(["/PID", &pid_str, "/T"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            let _ = tokio::process::Command::new("taskkill")
+                .args(["/PID", &pid_str, "/T", "/F"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+fn push_nbt_string(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    let len = bytes.len().min(u16::MAX as usize);
+    out.extend_from_slice(&(len as u16).to_be_bytes());
+    out.extend_from_slice(&bytes[..len]);
+}
+
+pub fn encode_servers_dat_nbt(entries: &[ServerListEntry]) -> Vec<u8> {
+    let clean: Vec<(&str, &str)> = entries
+        .iter()
+        .filter_map(|e| {
+            let name = e.name.trim();
+            let ip = e.ip.trim();
+            if name.is_empty() || ip.is_empty() {
+                None
+            } else {
+                Some((name, ip))
+            }
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    // Root TAG_Compound("")
+    out.push(0x0A);
+    push_nbt_string(&mut out, "");
+
+    // TAG_List("servers", TAG_Compound)
+    out.push(0x09);
+    push_nbt_string(&mut out, "servers");
+    out.push(0x0A);
+    out.extend_from_slice(&(clean.len() as i32).to_be_bytes());
+
+    for (name, ip) in clean {
+        // TAG_String("name")
+        out.push(0x08);
+        push_nbt_string(&mut out, "name");
+        push_nbt_string(&mut out, name);
+
+        // TAG_String("ip")
+        out.push(0x08);
+        push_nbt_string(&mut out, "ip");
+        push_nbt_string(&mut out, ip);
+
+        // TAG_Byte("acceptTextures", 1)
+        out.push(0x01);
+        push_nbt_string(&mut out, "acceptTextures");
+        out.push(0x01);
+
+        // TAG_Byte("hidden", 0)
+        out.push(0x01);
+        push_nbt_string(&mut out, "hidden");
+        out.push(0x00);
+
+        // Entry TAG_End
+        out.push(0x00);
+    }
+
+    // Root TAG_End
+    out.push(0x00);
+    out
+}
+
+pub fn write_servers_dat(instance_dir: &Path, entries: &[ServerListEntry]) -> Result<(), String> {
+    std::fs::create_dir_all(instance_dir)
+        .map_err(|e| format!("Failed to create instance directory {}: {e}", instance_dir.display()))?;
+    let nbt = encode_servers_dat_nbt(entries);
+    let tmp_path = instance_dir.join("servers.dat.tmp");
+    let final_path = instance_dir.join("servers.dat");
+    std::fs::write(&tmp_path, &nbt)
+        .map_err(|e| format!("Failed to write {}: {e}", tmp_path.display()))?;
+    std::fs::rename(&tmp_path, &final_path)
+        .map_err(|e| format!("Failed to finalize {}: {e}", final_path.display()))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sync_multiplayer_servers(
+    app: AppHandle,
+    servers: Vec<ServerListEntry>,
+) -> Result<(), String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
+    let shared_instance_dir = app_data_dir.join("minecraft").join("instances").join("fpixel-v3");
+    write_servers_dat(&shared_instance_dir, &servers)
 }
 
 async fn sha1_matches(path: &Path, expected_hex: &str) -> bool {
@@ -681,31 +834,59 @@ pub async fn launch_minecraft(
     let mc_dir_str = mc_dir.display().to_string();
     let shared_instance_dir = mc_dir.join("instances").join("fpixel-v3");
 
-    // Prevent launching duplicate Minecraft windows — reuse the single running FPixel v3 client.
+    if !request.server_list.is_empty() {
+        let _ = write_servers_dat(&shared_instance_dir, &request.server_list);
+    }
+
+    // Prevent launching duplicate Minecraft windows — reuse or cleanly relaunch when requested.
     let existing_pid = state.inner.lock().await.pid;
     if let Some(pid) = existing_pid {
         if is_pid_alive(pid) {
-            set_progress(
-                &app,
-                &state,
-                "running",
-                "Already running",
-                &format!("Minecraft is already running (PID {pid}). Target: {connect_address}"),
-                100,
-                &world_name,
-                &connect_address,
-                Some(pid),
-                Some(mc_dir_str.clone()),
-            )
-            .await;
-            return Ok(LaunchResult {
-                pid,
-                version_id: "26.3".to_string(),
-                connect_address,
-                minecraft_dir: mc_dir_str,
-                instance_dir: shared_instance_dir.display().to_string(),
-                already_running: true,
-            });
+            if request.relaunch_if_running {
+                state.suppressed_exit_pid.store(pid, Ordering::SeqCst);
+                {
+                    let mut snapshot = state.inner.lock().await;
+                    if snapshot.pid == Some(pid) {
+                        snapshot.pid = None;
+                    }
+                }
+                set_progress(
+                    &app,
+                    &state,
+                    "launching",
+                    "Reconnecting",
+                    "Closing idle Minecraft window to connect...",
+                    10,
+                    &world_name,
+                    &connect_address,
+                    None,
+                    Some(mc_dir_str.clone()),
+                )
+                .await;
+                terminate_pid(pid).await;
+            } else {
+                set_progress(
+                    &app,
+                    &state,
+                    "running",
+                    "Already running",
+                    &format!("Minecraft is already running (PID {pid}). Target: {connect_address}"),
+                    100,
+                    &world_name,
+                    &connect_address,
+                    Some(pid),
+                    Some(mc_dir_str.clone()),
+                )
+                .await;
+                return Ok(LaunchResult {
+                    pid,
+                    version_id: "26.3".to_string(),
+                    connect_address,
+                    minecraft_dir: mc_dir_str,
+                    instance_dir: shared_instance_dir.display().to_string(),
+                    already_running: true,
+                });
+            }
         }
     }
 
@@ -1228,6 +1409,15 @@ async fn execute_launch(
         let wait_result = child.wait().await;
         let stderr_tail = stderr_handle.await.unwrap_or_default();
 
+        let launcher_state = app_handle.state::<LauncherState>();
+        if launcher_state
+            .suppressed_exit_pid
+            .compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return;
+        }
+
         let (exit_code, success) = match wait_result {
             Ok(status) => (status.code(), status.success()),
             Err(_) => (None, false),
@@ -1240,7 +1430,6 @@ async fn execute_launch(
             (None, None)
         };
 
-        let launcher_state = app_handle.state::<LauncherState>();
         {
             let mut snapshot = launcher_state.inner.lock().await;
             if snapshot.pid == Some(pid) {
@@ -1421,5 +1610,38 @@ mod tests {
         assert!(fallback_path.is_none());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn encodes_servers_dat_nbt_with_entries() {
+        let nbt = encode_servers_dat_nbt(&[
+            ServerListEntry {
+                name: "FPixel v3 Network".to_string(),
+                ip: "fpixel.nl:25565".to_string(),
+            },
+            ServerListEntry {
+                name: "  ".to_string(),
+                ip: "ignored:25565".to_string(),
+            },
+            ServerListEntry {
+                name: "FPixel · Testing".to_string(),
+                ip: "fpixel.nl:25565".to_string(),
+            },
+        ]);
+
+        // Root TAG_Compound("") + TAG_List("servers", TAG_Compound, count=2)
+        assert_eq!(&nbt[0..3], &[0x0A, 0x00, 0x00]);
+        assert_eq!(&nbt[3..13], &[0x09, 0x00, 0x07, b's', b'e', b'r', b'v', b'e', b'r', b's']);
+        assert_eq!(nbt[13], 0x0A);
+        assert_eq!(&nbt[14..18], &2i32.to_be_bytes());
+        assert_eq!(*nbt.last().unwrap(), 0x00);
+
+        let as_lossy = String::from_utf8_lossy(&nbt);
+        assert!(as_lossy.contains("FPixel v3 Network"));
+        assert!(as_lossy.contains("fpixel.nl:25565"));
+        assert!(as_lossy.contains("FPixel · Testing"));
+        assert!(as_lossy.contains("acceptTextures"));
+        assert!(as_lossy.contains("hidden"));
+        assert!(!as_lossy.contains("ignored:25565"));
     }
 }

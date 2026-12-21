@@ -35,6 +35,11 @@ export type LaunchResult = {
   already_running: boolean
 }
 
+export type ServerListEntry = {
+  name: string
+  ip: string
+}
+
 export type LaunchParams = {
   worldName: string
   connectAddress: string
@@ -44,6 +49,8 @@ export type LaunchParams = {
   accessToken: string
   registryUrl?: string
   platformApiUrl?: string
+  relaunchIfRunning?: boolean
+  serverList?: ServerListEntry[]
 }
 
 export function isTauriRuntime(): boolean {
@@ -78,8 +85,17 @@ export async function launchMinecraft(params: LaunchParams): Promise<LaunchResul
       access_token: params.accessToken,
       registry_url: params.registryUrl || null,
       platform_api_url: params.platformApiUrl || null,
+      relaunch_if_running: Boolean(params.relaunchIfRunning),
+      server_list: params.serverList || [],
     },
   })
+}
+
+export async function syncMultiplayerServers(servers: ServerListEntry[]): Promise<void> {
+  if (!isTauriRuntime()) {
+    return
+  }
+  await invoke('sync_multiplayer_servers', { servers })
 }
 
 export async function listenLaunchProgress(

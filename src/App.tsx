@@ -28,8 +28,10 @@ import {
   listenLaunchProgress,
   listenMinecraftExited,
   startLocalSingleplayerWorld,
+  syncMultiplayerServers,
   type LaunchProgressEvent,
   type MinecraftExitedEvent,
+  type ServerListEntry,
 } from './lib/launcher'
 import {
   defaultRules,
@@ -45,6 +47,24 @@ import { button, field, primary } from './lib/styles'
 import type { AuthSession, GuestInvite, Look, Notify, PlayMode, Recent, World, WorldRules } from './lib/types'
 
 const RECENT_STORAGE_KEY = 'fpixel-recent-v1'
+const DEFAULT_PROXY_ADDRESS = 'fpixel.nl:25565'
+
+function buildMultiplayerServerList(recentEntries: Recent[], fallbackAddress?: string): ServerListEntry[] {
+  const trimmedFallback = (fallbackAddress || '').trim()
+  const isLocalOnly =
+    trimmedFallback.startsWith('127.0.0.1') || trimmedFallback.startsWith('localhost')
+  const primaryAddress =
+    trimmedFallback && !isLocalOnly ? trimmedFallback : DEFAULT_PROXY_ADDRESS
+  const servers: ServerListEntry[] = [{ name: 'FPixel v3 Network', ip: primaryAddress }]
+  const seen = new Set<string>(['FPixel v3 Network'])
+  for (const r of recentEntries) {
+    const label = `FPixel · ${r.name}`.trim()
+    if (!r.name.trim() || seen.has(label)) continue
+    seen.add(label)
+    servers.push({ name: label, ip: DEFAULT_PROXY_ADDRESS })
+  }
+  return servers
+}
 
 function mapCloudWorldApi(w: CloudWorldApi): World {
   const sleepMin = Math.max(1, Math.round(w.idle_sleep_seconds / 60))
@@ -180,6 +200,9 @@ export default function App() {
       localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(recent))
     } catch {
       /* storage can be blocked */
+    }
+    if (isTauriRuntime()) {
+      void syncMultiplayerServers(buildMultiplayerServerList(recent)).catch(() => {})
     }
   }, [recent])
 
@@ -585,6 +608,8 @@ export default function App() {
         accessToken: activeSession.accessToken,
         registryUrl: appConfig.packagesRegistryUrl,
         platformApiUrl: appConfig.platformApiUrl,
+        relaunchIfRunning: true,
+        serverList: buildMultiplayerServerList(recent, launchConnectAddress),
       })
       if (result.already_running) {
         notify(
@@ -767,6 +792,8 @@ export default function App() {
         accessToken: session.accessToken,
         registryUrl: appConfig.packagesRegistryUrl,
         platformApiUrl: appConfig.platformApiUrl,
+        relaunchIfRunning: true,
+        serverList: buildMultiplayerServerList(recent, targetAddr),
       })
       notify(
         launched.already_running

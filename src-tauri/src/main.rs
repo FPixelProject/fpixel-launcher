@@ -15,6 +15,7 @@ fn main() {
             launcher::check_java,
             launcher::get_launch_status,
             launcher::launch_minecraft,
+            launcher::sync_multiplayer_servers,
             local_world::start_local_singleplayer_world,
             local_world::stop_local_singleplayer_world,
         ])
