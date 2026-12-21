@@ -428,25 +428,51 @@ export default function App() {
           gamemode: target.rules?.gamemode,
           difficulty: target.rules?.difficulty,
           pvp: target.rules?.pvp,
+          engineWsUrl: appConfig.engineWsUrl,
+          accessToken: session.accessToken,
         })
-        window.clearInterval(progressTimer)
-        connectAddress = localEndpoint.connect_address
-        proxyAddress = null
-        proxyTransferred = false
-        setWorlds((prev) =>
-          prev.map((w) =>
-            (w.worldId || w.name) === key
-              ? {
-                  ...w,
-                  status: 'ACTIVE',
-                  info: `Local PC Container · ${localEndpoint.connect_address}`,
-                  connectHost: localEndpoint.connect_host,
-                  connectPort: localEndpoint.connect_port,
-                  connectAddress: localEndpoint.connect_address,
-                }
-              : w,
-          ),
-        )
+        if (localEndpoint.tunnel_active) {
+          // Register the tunnel relay endpoint with VPS Velocity so BOTH host and 1x Guests
+          // connect seamlessly through fpixel.nl:25565 (with skins & zero-restart switching).
+          const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
+          window.clearInterval(progressTimer)
+          connectAddress = localEndpoint.connect_address
+          proxyAddress = res.proxy_address ?? null
+          proxyTransferred = res.proxy_transferred === true
+          setWorlds((prev) =>
+            prev.map((w) =>
+              (w.worldId || w.name) === key
+                ? {
+                    ...w,
+                    status: 'ACTIVE',
+                    info: `Local PC Tunnel · Relay active`,
+                    connectHost: res.world.connect_host,
+                    connectPort: res.world.connect_port,
+                    connectAddress: res.proxy_address || res.world.connect_address,
+                  }
+                : w,
+            ),
+          )
+        } else {
+          window.clearInterval(progressTimer)
+          connectAddress = localEndpoint.connect_address
+          proxyAddress = null
+          proxyTransferred = false
+          setWorlds((prev) =>
+            prev.map((w) =>
+              (w.worldId || w.name) === key
+                ? {
+                    ...w,
+                    status: 'ACTIVE',
+                    info: `Local PC Container · ${localEndpoint.connect_address}`,
+                    connectHost: localEndpoint.connect_host,
+                    connectPort: localEndpoint.connect_port,
+                    connectAddress: localEndpoint.connect_address,
+                  }
+                : w,
+            ),
+          )
+        }
       } else {
         const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
         window.clearInterval(progressTimer)

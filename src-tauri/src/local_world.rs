@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 use tokio::process::Command;
+
+use crate::tunnel::{self, TunnelState};
 
 const DEFAULT_RUNTIME_IMAGE: &str = "fpixel-world-runtime:local-dev";
 const DEFAULT_SERVER_CACHE_VOLUME: &str = "fpixel_local_server_cache";
@@ -15,6 +17,8 @@ pub struct LocalWorldStartRequest {
     pub difficulty: Option<String>,
     pub pvp: Option<bool>,
     pub runtime_image: Option<String>,
+    pub engine_ws_url: Option<String>,
+    pub access_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +29,8 @@ pub struct LocalWorldEndpoint {
     pub connect_port: u16,
     pub connect_address: String,
     pub world_dir: String,
+    pub tunnel_active: bool,
+    pub relay_port: Option<u16>,
 }
 
 pub fn sanitize_container_name(world_id: &str) -> String {
@@ -138,6 +144,7 @@ async fn inspect_running_port(container_name: &str) -> Option<u16> {
 #[tauri::command]
 pub async fn start_local_singleplayer_world(
     app: AppHandle,
+    tunnel_state: State<'_, TunnelState>,
     request: LocalWorldStartRequest,
 ) -> Result<LocalWorldEndpoint, String> {
     let world_id = request.world_id.trim().to_string();
@@ -155,8 +162,32 @@ pub async fn start_local_singleplayer_world(
         .map_err(|e| format!("Failed to create local singleplayer directory: {e}"))?;
     let world_dir_str = world_dir.display().to_string();
 
+    // Try establishing the outbound reverse WebSocket tunnel to the VPS relay so
+    // invited 1x Guests (and the host) connect via fpixel.nl:25565 with zero port-forwarding.
+    let opened_tunnel = match (
+        request.engine_ws_url.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        request.access_token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(ws_url), Some(token)) => {
+            match tunnel::open_singleplayer_tunnel(&tunnel_state, ws_url, token, &world_id).await {
+                Ok(t) => Some(t),
+                Err(err) => {
+                    eprintln!("[local_world] reverse tunnel unavailable, falling back to direct local join: {err}");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+
     let container_name = sanitize_container_name(&world_id);
     if let Some(port) = inspect_running_port(&container_name).await {
+        let (tunnel_active, relay_port) = if let Some(ref t) = opened_tunnel {
+            t.set_local_port(port);
+            (true, Some(t.relay_port))
+        } else {
+            (false, None)
+        };
         return Ok(LocalWorldEndpoint {
             world_id,
             container_name,
@@ -164,6 +195,8 @@ pub async fn start_local_singleplayer_world(
             connect_port: port,
             connect_address: format!("127.0.0.1:{port}"),
             world_dir: world_dir_str,
+            tunnel_active,
+            relay_port,
         });
     }
 
@@ -201,6 +234,12 @@ pub async fn start_local_singleplayer_world(
         args.push("-e".to_string());
         args.push(env_entry);
     }
+    if let Some(ref t) = opened_tunnel {
+        if !t.velocity_forwarding_secret.is_empty() {
+            args.push("-e".to_string());
+            args.push(format!("VELOCITY_FORWARDING_SECRET={}", t.velocity_forwarding_secret));
+        }
+    }
     args.push(runtime_image.to_string());
 
     let run_out = Command::new("docker")
@@ -209,13 +248,25 @@ pub async fn start_local_singleplayer_world(
         .await
         .map_err(|e| format!("Failed to invoke docker run: {e}"))?;
     if !run_out.status.success() {
+        tunnel::close_singleplayer_tunnel(&tunnel_state, &world_id).await;
         let stderr = String::from_utf8_lossy(&run_out.stderr);
         return Err(format!("Failed to start local singleplayer container: {}", stderr.trim()));
     }
 
-    let port = inspect_running_port(&container_name)
-        .await
-        .ok_or_else(|| "Container started but no host port was assigned".to_string())?;
+    let port = match inspect_running_port(&container_name).await {
+        Some(p) => p,
+        None => {
+            tunnel::close_singleplayer_tunnel(&tunnel_state, &world_id).await;
+            return Err("Container started but no host port was assigned".to_string());
+        }
+    };
+
+    let (tunnel_active, relay_port) = if let Some(ref t) = opened_tunnel {
+        t.set_local_port(port);
+        (true, Some(t.relay_port))
+    } else {
+        (false, None)
+    };
 
     Ok(LocalWorldEndpoint {
         world_id,
@@ -224,15 +275,21 @@ pub async fn start_local_singleplayer_world(
         connect_port: port,
         connect_address: format!("127.0.0.1:{port}"),
         world_dir: world_dir_str,
+        tunnel_active,
+        relay_port,
     })
 }
 
 #[tauri::command]
-pub async fn stop_local_singleplayer_world(world_id: String) -> Result<(), String> {
+pub async fn stop_local_singleplayer_world(
+    tunnel_state: State<'_, TunnelState>,
+    world_id: String,
+) -> Result<(), String> {
     let trimmed = world_id.trim();
     if trimmed.is_empty() {
         return Err("world_id is required".to_string());
     }
+    tunnel::close_singleplayer_tunnel(&tunnel_state, trimmed).await;
     let container_name = sanitize_container_name(trimmed);
     let _ = Command::new("docker")
         .args(["stop", "-t", "30", &container_name])
@@ -267,6 +324,8 @@ mod tests {
             difficulty: Some("Peaceful".to_string()),
             pvp: Some(false),
             runtime_image: None,
+            engine_ws_url: None,
+            access_token: None,
         });
         assert!(env.contains(&"FPIXEL_WORLD_DIR=/cloud-worlds".to_string()));
         assert!(env.contains(&"FPIXEL_LEVEL_TYPE=minecraft:flat".to_string()));

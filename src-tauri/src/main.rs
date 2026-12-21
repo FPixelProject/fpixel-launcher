@@ -2,10 +2,12 @@
 
 mod launcher;
 mod local_world;
+mod tunnel;
 
 fn main() {
     tauri::Builder::default()
         .manage(launcher::LauncherState::default())
+        .manage(tunnel::TunnelState::default())
         .invoke_handler(tauri::generate_handler![
             launcher::check_java,
             launcher::get_launch_status,

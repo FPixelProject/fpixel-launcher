@@ -111,6 +111,8 @@ export type LocalWorldEndpoint = {
   connect_port: number
   connect_address: string
   world_dir: string
+  tunnel_active: boolean
+  relay_port: number | null
 }
 
 export type LocalWorldStartParams = {
@@ -121,6 +123,8 @@ export type LocalWorldStartParams = {
   difficulty?: string
   pvp?: boolean
   runtimeImage?: string
+  engineWsUrl?: string
+  accessToken?: string
 }
 
 export async function startLocalSingleplayerWorld(
@@ -138,6 +142,8 @@ export async function startLocalSingleplayerWorld(
       difficulty: params.difficulty || null,
       pvp: typeof params.pvp === 'boolean' ? params.pvp : null,
       runtime_image: params.runtimeImage || null,
+      engine_ws_url: params.engineWsUrl || null,
+      access_token: params.accessToken || null,
     },
   })
 }
