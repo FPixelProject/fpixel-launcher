@@ -46,6 +46,7 @@ export type WorldOwner = {
 
 export type World = {
   worldId?: string
+  worldKind?: 'realm' | 'singleplayer'
   name: string
   description?: string | null
   status: string
@@ -61,6 +62,23 @@ export type World = {
   owner?: WorldOwner
   members?: WorldMember[]
   rules?: WorldRules
+}
+
+export type GuestInvite = {
+  invite_id: string
+  world_id: string
+  world_name: string
+  world_kind: 'realm' | 'singleplayer'
+  world_state: 'sleeping' | 'starting' | 'active' | 'saving'
+  host_fpixel_uuid: string
+  host_username: string | null
+  guest_fpixel_uuid: string
+  guest_username: string | null
+  tunnel_token: string
+  status: 'pending' | 'consumed' | 'revoked'
+  created_at: string
+  expires_at: string
+  consumed_at: string | null
 }
 
 export type MinigameMapStatus = 'draft' | 'in_review' | 'approved' | 'rejected'

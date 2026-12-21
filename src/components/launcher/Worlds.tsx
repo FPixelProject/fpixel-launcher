@@ -209,6 +209,7 @@ export function Worlds({
         if (cancelled) return
         const mapped: World[] = res.worlds.map((w) => ({
           worldId: w.world_id,
+          worldKind: w.world_kind ?? 'realm',
           name: w.name,
           description: w.description,
           status: w.state.toUpperCase(),
@@ -241,6 +242,7 @@ export function Worlds({
     }
   }, [accessToken, isLiveToken, setWorlds])
 
+  const realmWorlds = worlds.filter((w) => w.worldKind !== 'singleplayer')
   const current = worlds.find((w) => worldKey(w) === detail)
 
   async function startWorld(target: World) {
@@ -367,7 +369,7 @@ export function Worlds({
         <span className={meta}>
           {loading
             ? 'Loading cloud worlds...'
-            : `${worlds.length} private ${worlds.length === 1 ? 'world' : 'worlds'} / ${
+            : `${realmWorlds.length} private ${realmWorlds.length === 1 ? 'world' : 'worlds'} / ${
                 live ? 'Live from platform-core' : 'Offline'
               }`}
         </span>
@@ -375,7 +377,7 @@ export function Worlds({
           <Icon name="plus" /> Create Cloud World
         </button>
       </div>
-      {!loading && worlds.length === 0 ? (
+      {!loading && realmWorlds.length === 0 ? (
         <div className={`${panel} p-6 text-center`}>
           <p className="font-bold text-white">No cloud worlds available</p>
           <p className="mt-1 text-sm text-muted">
@@ -386,7 +388,7 @@ export function Worlds({
         </div>
       ) : null}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {worlds.map((w) => {
+        {realmWorlds.map((w) => {
           const key = worldKey(w)
           const isBusy = busyKey === key || w.status === 'STARTING'
           const roster = buildRoleList(w)

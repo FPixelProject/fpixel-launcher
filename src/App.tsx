@@ -14,7 +14,7 @@ import { Online } from './components/ui/Online'
 import { SceneArt } from './components/ui/SceneArt'
 import { WindowControls } from './components/ui/WindowControls'
 import { clearStoredSession, createDevOfflineSession, loadStoredSession, refreshStoredProfile } from './lib/auth'
-import { platformApi, appConfig } from './lib/config'
+import { platformApi, appConfig, type CloudWorldApi } from './lib/config'
 import { isTauriRuntime, launchMinecraft, listenLaunchProgress, type LaunchProgressEvent } from './lib/launcher'
 import {
   descriptions,
@@ -25,10 +25,47 @@ import {
   launcherTabs,
   playModes,
 } from './lib/data'
-import { button } from './lib/styles'
-import type { AuthSession, Look, Notify, PlayMode, Recent, World } from './lib/types'
+import { button, field, primary } from './lib/styles'
+import type { AuthSession, GuestInvite, Look, Notify, PlayMode, Recent, World } from './lib/types'
 
 const RECENT_STORAGE_KEY = 'fpixel-recent-v1'
+
+function mapCloudWorldApi(w: CloudWorldApi): World {
+  const sleepMin = Math.max(1, Math.round(w.idle_sleep_seconds / 60))
+  const upper = w.state.toUpperCase()
+  const info =
+    upper === 'SLEEPING'
+      ? `Max ${w.max_players} players · Auto-sleep ${sleepMin}m`
+      : upper === 'STARTING'
+        ? 'Waking up cloud instance...'
+        : upper === 'SAVING'
+          ? 'Saving snapshot...'
+          : `Online · Max ${w.max_players} players`
+  const templateLabel =
+    w.template_id === 'creative_plot'
+      ? 'Creative Flat'
+      : w.template_id === 'void_arena'
+        ? 'Void Arena'
+        : 'Survival'
+  return {
+    worldId: w.world_id,
+    worldKind: w.world_kind ?? 'realm',
+    name: w.name,
+    description: w.description,
+    status: upper,
+    info,
+    type: templateLabel,
+    size: Math.max(0, Math.round(w.storage_size_bytes / (1024 * 1024))),
+    art: w.template_id.includes('void') ? 2 : w.template_id.includes('creative') ? 4 : 5,
+    maxPlayers: w.max_players,
+    idleSleepSeconds: w.idle_sleep_seconds,
+    connectHost: w.connect_host,
+    connectPort: w.connect_port,
+    connectAddress: w.connect_address,
+    owner: w.owner,
+    members: w.members,
+  }
+}
 
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(() => loadStoredSession())
@@ -40,7 +77,15 @@ export default function App() {
   const [binds, setBinds] = useState(keyboardDefaults)
   const [device, setDevice] = useState('Keyboard & Mouse')
   const [friends, setFriends] = useState(false)
+  const [inviteWorldId, setInviteWorldId] = useState('')
   const [friendCounts, setFriendCounts] = useState({ friends: 0, incoming: 0 })
+  const [guestInvites, setGuestInvites] = useState<{ incoming: GuestInvite[]; outgoing: GuestInvite[] }>({
+    incoming: [],
+    outgoing: [],
+  })
+  const [newSoloName, setNewSoloName] = useState('')
+  const [newSoloTemplate, setNewSoloTemplate] = useState<'survival_base' | 'creative_plot' | 'void_arena'>('survival_base')
+  const [creatingSolo, setCreatingSolo] = useState(false)
   const [launchProgress, setLaunchProgress] = useState<LaunchProgressEvent | null>(null)
   const [launchingWorld, setLaunchingWorld] = useState('')
   const [profile, setProfile] = useState(false)
@@ -107,9 +152,23 @@ export default function App() {
     }
   }, [])
 
+  const refreshGuestInvites = useCallback(async () => {
+    if (!session || session.profile.isOfflinePreview) {
+      setGuestInvites({ incoming: [], outgoing: [] })
+      return
+    }
+    try {
+      const res = await platformApi.getGuestInvites(session.accessToken)
+      setGuestInvites({ incoming: res.incoming, outgoing: res.outgoing })
+    } catch {
+      // keep existing invites on transient errors
+    }
+  }, [session?.accessToken, session?.profile.isOfflinePreview])
+
   useEffect(() => {
     if (!session || session.profile.isOfflinePreview) {
       setFriendCounts({ friends: 0, incoming: 0 })
+      setGuestInvites({ incoming: [], outgoing: [] })
       return
     }
     let active = true
@@ -118,6 +177,22 @@ export default function App() {
       .then((res) => {
         if (active) {
           setFriendCounts({ friends: res.friends.length, incoming: res.incoming.length })
+        }
+      })
+      .catch(() => {})
+    platformApi
+      .getCloudWorlds(session.accessToken)
+      .then((res) => {
+        if (active) {
+          setWorlds(res.worlds.map(mapCloudWorldApi))
+        }
+      })
+      .catch(() => {})
+    platformApi
+      .getGuestInvites(session.accessToken)
+      .then((res) => {
+        if (active) {
+          setGuestInvites({ incoming: res.incoming, outgoing: res.outgoing })
         }
       })
       .catch(() => {})
@@ -219,10 +294,12 @@ export default function App() {
     )
   }
 
-  async function handleStartAndJoinWorld(target: World) {
+  async function handleStartAndJoinWorld(target: World, modeOverride?: PlayMode) {
     if (!session) return
     const key = target.worldId || target.name
-    recordRecent({ worldId: target.worldId, name: target.name, mode: 'Realms', art: target.art, time: Date.now() })
+    const recentMode: PlayMode =
+      modeOverride || (target.worldKind === 'singleplayer' ? 'Singleplayer' : 'Realms')
+    recordRecent({ worldId: target.worldId, name: target.name, mode: recentMode, art: target.art, time: Date.now() })
     setChoice(null)
     setFriends(false)
     setLaunchingWorld(target.name)
@@ -357,13 +434,135 @@ export default function App() {
     }
   }
 
+  async function handleCreateSingleplayerWorld(e: React.FormEvent) {
+    e.preventDefault()
+    if (!session || session.profile.isOfflinePreview || creatingSolo) return
+    const trimmed = newSoloName.trim()
+    if (!trimmed) {
+      notify('Enter a name for your singleplayer world.')
+      return
+    }
+    setCreatingSolo(true)
+    try {
+      const res = await platformApi.createCloudWorld(session.accessToken, {
+        name: trimmed,
+        template_id: newSoloTemplate,
+        world_kind: 'singleplayer',
+        max_players: 4,
+      })
+      const created = mapCloudWorldApi(res.world)
+      setWorlds((prev) => [created, ...prev])
+      setNewSoloName('')
+      notify(`Created ${created.name} — starting via FPixel Proxy...`)
+      void handleStartAndJoinWorld(created, 'Singleplayer')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to create singleplayer world.')
+    } finally {
+      setCreatingSolo(false)
+    }
+  }
+
+  async function handleSendGuestInvite(worldId: string, friendUuid: string, friendName: string) {
+    if (!session || session.profile.isOfflinePreview) return
+    try {
+      const res = await platformApi.sendGuestInvite(session.accessToken, worldId, { friend_uuid: friendUuid })
+      notify(`Sent 1× Guest Tunnel invite to ${friendName} for ${res.invite.world_name}`)
+      await refreshGuestInvites()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to send guest invite.')
+    }
+  }
+
+  async function handleRevokeGuestInvite(invite: GuestInvite) {
+    if (!session || session.profile.isOfflinePreview) return
+    try {
+      await platformApi.revokeGuestInvite(session.accessToken, invite.invite_id)
+      notify(`Cancelled 1× Guest invite for ${invite.world_name}`)
+      await refreshGuestInvites()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to cancel guest invite.')
+    }
+  }
+
+  async function handleJoinGuestInvite(invite: GuestInvite) {
+    if (!session || session.profile.isOfflinePreview) return
+    setChoice(null)
+    setFriends(false)
+    setLaunchingWorld(invite.world_name)
+    setLaunchProgress({
+      status: 'launching',
+      stage: 'Opening Guest Tunnel',
+      message: `Tunneling into ${invite.world_name} as 1× Guest...`,
+      progress: 5,
+      world_name: invite.world_name,
+      connect_address: '',
+    })
+    try {
+      const res = await platformApi.joinGuestInvite(session.accessToken, invite.invite_id)
+      await refreshGuestInvites()
+
+      if (res.proxy_transferred) {
+        setLaunchProgress({
+          status: 'running',
+          stage: 'Tunneled in-game',
+          message: `Joined ${invite.world_name} as 1× Guest via FPixel Proxy`,
+          progress: 100,
+          world_name: invite.world_name,
+          connect_address: res.proxy_address || res.world.connect_address || '',
+        })
+        setLaunchingWorld('')
+        notify(`Tunneled into ${invite.world_name} as 1× Guest — no restart needed!`)
+        return
+      }
+
+      const targetAddr = res.proxy_address || res.world.connect_address
+      if (!targetAddr) {
+        setLaunchingWorld('')
+        notify(`Invite accepted, but no connect address returned for ${invite.world_name}.`)
+        return
+      }
+      if (!isTauriRuntime()) {
+        setLaunchingWorld('')
+        notify(`Guest tunnel ready at ${targetAddr} (launching requires the desktop app).`)
+        return
+      }
+      const launched = await launchMinecraft({
+        worldName: invite.world_name,
+        connectAddress: targetAddr,
+        readinessAddress: res.world.connect_address || undefined,
+        username: user.username,
+        fpixelUuid: user.fpixel_uuid,
+        accessToken: session.accessToken,
+        registryUrl: appConfig.packagesRegistryUrl,
+        platformApiUrl: appConfig.platformApiUrl,
+      })
+      notify(
+        launched.already_running
+          ? `Minecraft is already running (PID ${launched.pid}). Use /world in-game to join ${invite.world_name}.`
+          : `Tunneled into ${invite.world_name} (PID ${launched.pid}) → ${launched.connect_address}`,
+      )
+    } catch (err) {
+      setLaunchingWorld('')
+      const msg = err instanceof Error ? err.message : 'Failed to join via guest tunnel.'
+      setLaunchProgress({
+        status: 'error',
+        stage: 'Tunnel failed',
+        message: msg,
+        progress: 0,
+        world_name: invite.world_name,
+        connect_address: '',
+      })
+      notify(msg)
+    }
+  }
+
   function play(entry: Recent) {
-    if (entry.mode === 'Realms') {
+    if (entry.mode === 'Realms' || entry.mode === 'Singleplayer') {
       const matched = worlds.find(
         (w) => (entry.worldId && w.worldId === entry.worldId) || w.name === entry.name,
       )
       if (matched) {
-        void handleStartAndJoinWorld(matched)
+        void handleStartAndJoinWorld(matched, entry.mode)
         return
       }
     }
@@ -373,11 +572,15 @@ export default function App() {
     notify(`${entry.mode === 'Minigames' ? 'Joined' : 'Resumed'} ${entry.name} · staging`)
   }
 
+  const realmWorlds = worlds.filter((w) => w.worldKind !== 'singleplayer')
+  const singleplayerWorlds = worlds.filter((w) => w.worldKind === 'singleplayer')
+  const ownedWorlds = worlds.filter((w) => w.owner?.fpixel_uuid === user.fpixel_uuid && Boolean(w.worldId))
+
   const playChoices: Array<{ worldId?: string; name: string; art: number; detail: string }> =
     choice === 'Minigames'
       ? games.map((g, i) => ({ name: g.name, art: i, detail: g.tag }))
       : choice === 'Realms'
-        ? worlds.map((w) => ({ worldId: w.worldId, name: w.name, art: w.art, detail: w.status }))
+        ? realmWorlds.map((w) => ({ worldId: w.worldId, name: w.name, art: w.art, detail: w.status }))
         : []
 
   return (
@@ -486,11 +689,15 @@ export default function App() {
                   user={user}
                   recent={recent}
                   invited={[]}
-                  worldCount={worlds.length}
+                  singleplayerCount={singleplayerWorlds.length}
+                  worldCount={realmWorlds.length}
+                  incomingGuestInvites={guestInvites.incoming}
                   launchingWorldName={launchingWorld}
                   openFriends={() => setFriends(true)}
                   choose={setChoice}
                   play={play}
+                  onJoinGuestInvite={(inv) => void handleJoinGuestInvite(inv)}
+                  onDeclineGuestInvite={(inv) => void handleRevokeGuestInvite(inv)}
                 />
               </div>
               <div hidden={page !== 1}>
@@ -556,11 +763,24 @@ export default function App() {
       </div>
 
       {friends && (
-        <Modal title="Friends List" drawer close={() => setFriends(false)}>
+        <Modal
+          title="Friends List"
+          drawer
+          close={() => {
+            setFriends(false)
+            setInviteWorldId('')
+          }}
+        >
           <Friends
             accessToken={session?.accessToken}
             notify={notify}
             onCountsChange={handleFriendCountsChange}
+            inviteableWorlds={ownedWorlds}
+            defaultInviteWorldId={inviteWorldId}
+            guestInvites={guestInvites}
+            onInviteGuest={handleSendGuestInvite}
+            onJoinGuestInvite={(inv) => void handleJoinGuestInvite(inv)}
+            onRevokeGuestInvite={handleRevokeGuestInvite}
           />
         </Modal>
       )}
@@ -571,8 +791,108 @@ export default function App() {
             {playModes.find((m) => m.name === choice)?.detail}
           </p>
           {choice === 'Singleplayer' ? (
-            <div className="recess bg-slot p-4 text-center">
-              <p className="font-bold text-white">No singleplayer worlds</p>
+            <div className="grid gap-3">
+              <form className="recess grid gap-2 bg-slot p-3" onSubmit={(e) => void handleCreateSingleplayerWorld(e)}>
+                <div className="text-xs font-bold tracking-wide text-ice uppercase">
+                  Create Singleplayer World (via Proxy)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    className={`${field} flex-1`}
+                    placeholder="World name (e.g. My Solo Survival)"
+                    maxLength={64}
+                    value={newSoloName}
+                    onChange={(e) => setNewSoloName(e.target.value)}
+                    disabled={creatingSolo}
+                    required
+                  />
+                  <select
+                    className={field}
+                    aria-label="World template"
+                    value={newSoloTemplate}
+                    onChange={(e) =>
+                      setNewSoloTemplate(e.target.value as 'survival_base' | 'creative_plot' | 'void_arena')
+                    }
+                    disabled={creatingSolo}
+                  >
+                    <option value="survival_base">Survival</option>
+                    <option value="creative_plot">Creative Flat</option>
+                    <option value="void_arena">Void Arena</option>
+                  </select>
+                </div>
+                <button className={primary} disabled={creatingSolo || session.profile.isOfflinePreview}>
+                  <Icon name="plus" size={14} />
+                  {creatingSolo ? 'Creating...' : 'Create & Play'}
+                </button>
+              </form>
+
+              {guestInvites.incoming.length > 0 && (
+                <div className="grid gap-1.5">
+                  <div className="font-mono text-xs font-bold text-ice">1× GUEST TUNNEL INVITES</div>
+                  {guestInvites.incoming.map((inv) => (
+                    <div key={inv.invite_id} className="recess flex flex-wrap items-center justify-between gap-2 bg-[#132635] p-2.5 text-sm">
+                      <span>
+                        <strong>{inv.host_username || 'Friend'}</strong> → <strong>{inv.world_name}</strong>
+                      </span>
+                      <div className="flex gap-1.5">
+                        <button
+                          className={`${primary} min-h-8! px-2.5! text-xs`}
+                          onClick={() => void handleJoinGuestInvite(inv)}
+                        >
+                          Join via Tunnel
+                        </button>
+                        <button
+                          className={`${button} min-h-8! px-2! text-xs`}
+                          onClick={() => void handleRevokeGuestInvite(inv)}
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {singleplayerWorlds.length === 0 ? (
+                <div className="recess bg-slot p-4 text-center text-sm text-muted">
+                  No singleplayer worlds yet. Create one above to jump straight in without restarting Minecraft.
+                </div>
+              ) : (
+                <div className="grid gap-1.5">
+                  {singleplayerWorlds.map((w) => (
+                    <div
+                      key={w.worldId || w.name}
+                      className="flex flex-wrap items-center gap-2 border border-edge bg-slot p-2"
+                    >
+                      <SceneArt index={w.art} className="size-9 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-bold text-white">{w.name}</div>
+                        <div className="font-mono text-xs text-muted">
+                          {w.status} · {w.type}
+                        </div>
+                      </div>
+                      <button
+                        className={`${button} min-h-9! px-2.5! text-xs`}
+                        onClick={() => {
+                          setChoice(null)
+                          setInviteWorldId(w.worldId || '')
+                          setFriends(true)
+                        }}
+                      >
+                        Invite 1× Guest
+                      </button>
+                      <button
+                        className={`${primary} min-h-9! px-3! text-xs`}
+                        disabled={launchingWorld === w.name}
+                        onClick={() => void handleStartAndJoinWorld(w, 'Singleplayer')}
+                      >
+                        <Icon name="play" size={12} className="fill-current" />
+                        {launchingWorld === w.name ? 'Joining...' : 'Play'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ) : playChoices.length === 0 ? (
             <div className="recess bg-slot p-4 text-center text-sm text-muted">

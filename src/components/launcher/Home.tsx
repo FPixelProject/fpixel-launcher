@@ -1,7 +1,7 @@
 import { appConfig } from '../../lib/config'
 import { games, playModes, timeAgo } from '../../lib/data'
 import { button, panel, primary } from '../../lib/styles'
-import type { AuthProfile, PlayMode, Recent } from '../../lib/types'
+import type { AuthProfile, GuestInvite, PlayMode, Recent } from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
 import { Icon } from '../ui/Icon'
 import { SceneArt } from '../ui/SceneArt'
@@ -10,20 +10,28 @@ export function Home({
   user,
   recent,
   invited,
+  singleplayerCount,
   worldCount,
+  incomingGuestInvites = [],
   launchingWorldName,
   openFriends,
   choose,
   play,
+  onJoinGuestInvite,
+  onDeclineGuestInvite,
 }: {
   user: AuthProfile
   recent: Recent[]
   invited: string[]
+  singleplayerCount: number
   worldCount: number
+  incomingGuestInvites?: GuestInvite[]
   launchingWorldName?: string
   openFriends: () => void
   choose: (mode: PlayMode) => void
   play: (entry: Recent) => void
+  onJoinGuestInvite?: (invite: GuestInvite) => void
+  onDeclineGuestInvite?: (invite: GuestInvite) => void
 }) {
   return (
     <div className="grid gap-2.5">
@@ -68,7 +76,8 @@ export function Home({
                 className="border border-edge bg-[#181a21] px-1.5 py-0.5 font-mono text-xs font-semibold whitespace-nowrap"
                 style={{ color: m.tone }}
               >
-                {['0 Worlds', `${worldCount} ${worldCount === 1 ? 'World' : 'Worlds'}`, `${games.length} Modes`][i]}
+                {['', `${worldCount} ${worldCount === 1 ? 'World' : 'Worlds'}`, `${games.length} Modes`][i] ||
+                  `${singleplayerCount} ${singleplayerCount === 1 ? 'World' : 'Worlds'}`}
               </span>
             </div>
             <div>
@@ -81,6 +90,41 @@ export function Home({
           </div>
         ))}
       </div>
+
+      {incomingGuestInvites.length > 0 && (
+        <section aria-label="Guest Tunnel Invites" className="grid gap-1.5">
+          {incomingGuestInvites.map((inv) => (
+            <div
+              key={inv.invite_id}
+              className="bevel flex flex-wrap items-center justify-between gap-2 bg-[#162d3d] px-3 py-2 text-sm"
+            >
+              <div className="min-w-0 flex-1">
+                <span className="mr-2 border border-ice/50 bg-[#0d2533] px-1.5 py-0.5 font-mono text-[10px] font-bold text-ice">
+                  1× GUEST TUNNEL
+                </span>
+                <strong className="text-white">{inv.host_username || 'A friend'}</strong>{' '}
+                <span className="text-[#cde6f5]">invited you to</span>{' '}
+                <strong className="text-white">{inv.world_name}</strong>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  className={`${primary} min-h-9 px-3 text-xs`}
+                  disabled={launchingWorldName === inv.world_name}
+                  onClick={() => onJoinGuestInvite?.(inv)}
+                >
+                  {launchingWorldName === inv.world_name ? 'Tunneling...' : 'Join via Tunnel'}
+                </button>
+                <button
+                  className={`${button} min-h-9 px-2.5 text-xs`}
+                  onClick={() => onDeclineGuestInvite?.(inv)}
+                >
+                  Decline
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
 
       <section aria-label="Recently Played">
         <h2 className="mb-1 flex items-center gap-2 font-bold">

@@ -143,6 +143,7 @@ export type CloudWorldApi = {
   name: string
   description: string | null
   template_id: string
+  world_kind?: 'realm' | 'singleplayer'
   state: 'sleeping' | 'starting' | 'active' | 'saving'
   max_players: number
   idle_sleep_seconds: number
@@ -154,6 +155,23 @@ export type CloudWorldApi = {
   container_id: string | null
   last_active_at: string
   created_at: string
+}
+
+export type GuestInviteApi = {
+  invite_id: string
+  world_id: string
+  world_name: string
+  world_kind: 'realm' | 'singleplayer'
+  world_state: 'sleeping' | 'starting' | 'active' | 'saving'
+  host_fpixel_uuid: string
+  host_username: string | null
+  guest_fpixel_uuid: string
+  guest_username: string | null
+  tunnel_token: string
+  status: 'pending' | 'consumed' | 'revoked'
+  created_at: string
+  expires_at: string
+  consumed_at: string | null
 }
 
 export type MinigameMapApi = {
@@ -260,12 +278,84 @@ export const platformApi = {
     })
   },
 
-  async getCloudWorlds(accessToken: string): Promise<{ worlds: CloudWorldApi[] }> {
-    return requestPlatformJson('/cloud-worlds', {
+  async getCloudWorlds(accessToken: string, kind?: 'realm' | 'singleplayer'): Promise<{ worlds: CloudWorldApi[] }> {
+    const query = kind ? `?kind=${encodeURIComponent(kind)}` : ''
+    return requestPlatformJson(`/cloud-worlds${query}`, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
+    })
+  },
+
+  async createCloudWorld(
+    accessToken: string,
+    payload: {
+      name: string
+      template_id?: string
+      world_kind?: 'realm' | 'singleplayer'
+      max_players?: number
+      description?: string | null
+    },
+  ): Promise<{ world: CloudWorldApi }> {
+    return requestPlatformJson('/cloud-worlds', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  async sendGuestInvite(
+    accessToken: string,
+    worldId: string,
+    payload: { friend_uuid?: string; identifier?: string },
+  ): Promise<{ invite: GuestInviteApi }> {
+    return requestPlatformJson(`/cloud-worlds/${encodeURIComponent(worldId)}/guest-invite`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  async getGuestInvites(accessToken: string): Promise<{ incoming: GuestInviteApi[]; outgoing: GuestInviteApi[] }> {
+    return requestPlatformJson('/guest-invites', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    })
+  },
+
+  async joinGuestInvite(
+    accessToken: string,
+    inviteId: string,
+  ): Promise<{
+    world: CloudWorldApi
+    invite_id: string
+    tunnel_consumed: boolean
+    proxy_address?: string | null
+    proxy_transferred?: boolean
+  }> {
+    return requestPlatformJson(`/guest-invites/${encodeURIComponent(inviteId)}/join`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
+    })
+  },
+
+  async revokeGuestInvite(accessToken: string, inviteId: string): Promise<{ invite_id: string; status: string }> {
+    return requestPlatformJson(`/guest-invites/${encodeURIComponent(inviteId)}/revoke`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
     })
   },
 
