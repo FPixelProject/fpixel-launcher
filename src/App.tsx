@@ -14,7 +14,13 @@ import { Modal } from './components/ui/Modal'
 import { Online } from './components/ui/Online'
 import { SceneArt } from './components/ui/SceneArt'
 import { WindowControls } from './components/ui/WindowControls'
-import { clearStoredSession, createDevOfflineSession, loadStoredSession, refreshStoredProfile } from './lib/auth'
+import {
+  clearStoredSession,
+  createDevOfflineSession,
+  ensureFreshSession,
+  loadStoredSession,
+  refreshStoredProfile,
+} from './lib/auth'
 import { platformApi, appConfig, type CloudWorldApi } from './lib/config'
 import {
   isTauriRuntime,
@@ -373,6 +379,11 @@ export default function App() {
       return
     }
 
+    const activeSession = await ensureFreshSession(session)
+    if (activeSession !== session) {
+      setSession(activeSession)
+    }
+
     const isSingleplayer = recentMode === 'Singleplayer'
     const startLabel = isSingleplayer ? 'Singleplayer World' : 'Cloud Realm'
     const maxPlayers = target.maxPlayers ?? (isSingleplayer ? 4 : 8)
@@ -429,12 +440,12 @@ export default function App() {
           difficulty: target.rules?.difficulty,
           pvp: target.rules?.pvp,
           engineWsUrl: appConfig.engineWsUrl,
-          accessToken: session.accessToken,
+          accessToken: activeSession.accessToken,
         })
         if (localEndpoint.tunnel_active) {
           // Register the tunnel relay endpoint with VPS Velocity so BOTH host and 1x Guests
           // connect seamlessly through fpixel.nl:25565 (with skins & zero-restart switching).
-          const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
+          const res = await platformApi.startCloudWorld(activeSession.accessToken, target.worldId)
           window.clearInterval(progressTimer)
           connectAddress = localEndpoint.connect_address
           proxyAddress = res.proxy_address ?? null
@@ -458,6 +469,9 @@ export default function App() {
           connectAddress = localEndpoint.connect_address
           proxyAddress = null
           proxyTransferred = false
+          if (localEndpoint.tunnel_error) {
+            notify(`Reverse tunnel failed (${localEndpoint.tunnel_error}) — running in local direct mode.`)
+          }
           setWorlds((prev) =>
             prev.map((w) =>
               (w.worldId || w.name) === key
@@ -474,7 +488,7 @@ export default function App() {
           )
         }
       } else {
-        const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
+        const res = await platformApi.startCloudWorld(activeSession.accessToken, target.worldId)
         window.clearInterval(progressTimer)
         connectAddress = res.world.connect_address
         proxyAddress = res.proxy_address ?? null
@@ -563,7 +577,7 @@ export default function App() {
         readinessAddress: connectAddress || undefined,
         username: user.username,
         fpixelUuid: user.fpixel_uuid,
-        accessToken: session.accessToken,
+        accessToken: activeSession.accessToken,
         registryUrl: appConfig.packagesRegistryUrl,
         platformApiUrl: appConfig.platformApiUrl,
       })

@@ -40,12 +40,14 @@ pub struct LocalWorldEndpoint {
     pub world_dir: String,
     pub tunnel_active: bool,
     pub relay_port: Option<u16>,
+    pub tunnel_error: Option<String>,
 }
 
 struct RunningLocalWorld {
     port: u16,
     pid: u32,
     world_dir: String,
+    forwarding_secret: String,
     stdin: Option<ChildStdin>,
     child: Child,
 }
@@ -290,32 +292,69 @@ pub async fn start_local_singleplayer_world(
     }
     ensure_java_available().await?;
 
-    // Reuse an already-running local Paper subprocess for this world.
-    {
-        let mut map = local_state.inner.lock().await;
-        if let Some(entry) = map.get_mut(&world_id) {
-            if matches!(entry.child.try_wait(), Ok(None)) {
-                let port = entry.port;
-                let pid = entry.pid;
-                let world_dir = entry.world_dir.clone();
-                drop(map);
+    let mut preopened_tunnel: Option<tunnel::OpenedTunnel> = None;
+    let mut tunnel_error: Option<String> = None;
 
-                let (tunnel_active, relay_port) = match (
-                    request.engine_ws_url.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                    request.access_token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                ) {
-                    (Some(ws_url), Some(token)) => {
-                        match tunnel::open_singleplayer_tunnel(&tunnel_state, ws_url, token, &world_id)
-                            .await
-                        {
-                            Ok(t) => {
-                                t.set_local_port(port);
-                                (true, Some(t.relay_port))
-                            }
-                            Err(_) => (false, None),
+    // Reuse an already-running local Paper subprocess for this world when its Velocity
+    // forwarding mode matches; restart it cleanly if we need to enable forwarding.
+    {
+        let existing_info = {
+            let mut map = local_state.inner.lock().await;
+            if let Some(entry) = map.get_mut(&world_id) {
+                if matches!(entry.child.try_wait(), Ok(None)) {
+                    Some((
+                        entry.port,
+                        entry.pid,
+                        entry.world_dir.clone(),
+                        entry.forwarding_secret.clone(),
+                    ))
+                } else {
+                    map.remove(&world_id);
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some((port, pid, world_dir, existing_secret)) = existing_info {
+            let opened = match (
+                request.engine_ws_url.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                request.access_token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            ) {
+                (Some(ws_url), Some(token)) => {
+                    match tunnel::open_singleplayer_tunnel(&tunnel_state, ws_url, token, &world_id).await {
+                        Ok(t) => Some(t),
+                        Err(err) => {
+                            eprintln!("[local_world] reverse tunnel unavailable while reusing {world_id}: {err}");
+                            tunnel_error = Some(err);
+                            None
                         }
                     }
-                    _ => (false, None),
+                }
+                _ => None,
+            };
+
+            let desired_secret = opened
+                .as_ref()
+                .map(|t| t.velocity_forwarding_secret.as_str())
+                .unwrap_or("");
+
+            if opened.is_some() && desired_secret != existing_secret.as_str() {
+                // Local Paper was started with a different Velocity forwarding secret (e.g. offline mode);
+                // shut it down and fall through to restart with the active tunnel's secret.
+                eprintln!("[local_world] restarting {world_id} to apply Velocity forwarding secret");
+                let removed = local_state.inner.lock().await.remove(&world_id);
+                if let Some(entry) = removed {
+                    shutdown_world_process(entry).await;
+                }
+                preopened_tunnel = opened;
+            } else {
+                let (tunnel_active, relay_port) = if let Some(ref t) = opened {
+                    t.set_local_port(port);
+                    (true, Some(t.relay_port))
+                } else {
+                    (false, None)
                 };
 
                 return Ok(LocalWorldEndpoint {
@@ -327,9 +366,9 @@ pub async fn start_local_singleplayer_world(
                     world_dir,
                     tunnel_active,
                     relay_port,
+                    tunnel_error,
                 });
             }
-            map.remove(&world_id);
         }
     }
 
@@ -346,20 +385,27 @@ pub async fn start_local_singleplayer_world(
 
     // Open outbound reverse WebSocket tunnel to fpixel.nl so invited 1x Guests (and host)
     // connect via Velocity (fpixel.nl:25565) with zero port-forwarding and zero Docker.
-    let opened_tunnel = match (
-        request.engine_ws_url.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        request.access_token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-    ) {
-        (Some(ws_url), Some(token)) => {
-            match tunnel::open_singleplayer_tunnel(&tunnel_state, ws_url, token, &world_id).await {
-                Ok(t) => Some(t),
-                Err(err) => {
-                    eprintln!("[local_world] reverse tunnel unavailable, running offline direct join: {err}");
-                    None
+    let opened_tunnel = if preopened_tunnel.is_some() {
+        preopened_tunnel
+    } else if tunnel_error.is_some() {
+        None
+    } else {
+        match (
+            request.engine_ws_url.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            request.access_token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            (Some(ws_url), Some(token)) => {
+                match tunnel::open_singleplayer_tunnel(&tunnel_state, ws_url, token, &world_id).await {
+                    Ok(t) => Some(t),
+                    Err(err) => {
+                        eprintln!("[local_world] reverse tunnel unavailable, running offline direct join: {err}");
+                        tunnel_error = Some(err);
+                        None
+                    }
                 }
             }
+            _ => None,
         }
-        _ => None,
     };
 
     let port = pick_free_local_port()?;
@@ -424,6 +470,7 @@ pub async fn start_local_singleplayer_world(
             port,
             pid,
             world_dir: world_dir_str.clone(),
+            forwarding_secret: forwarding_secret.to_string(),
             stdin,
             child,
         },
@@ -438,6 +485,7 @@ pub async fn start_local_singleplayer_world(
         world_dir: world_dir_str,
         tunnel_active,
         relay_port,
+        tunnel_error,
     })
 }
 

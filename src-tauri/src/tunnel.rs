@@ -142,6 +142,18 @@ pub async fn open_singleplayer_tunnel(
             let _ = ws_write.close().await;
         });
 
+        let ping_tx = out_tx.clone();
+        let ping_task = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(25));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                if ping_tx.send(Message::Ping(vec![].into())).is_err() {
+                    break;
+                }
+            }
+        });
+
         let mut conns: HashMap<u32, mpsc::UnboundedSender<Vec<u8>>> = HashMap::new();
 
         while let Some(Ok(msg)) = ws_read.next().await {
@@ -220,12 +232,16 @@ pub async fn open_singleplayer_tunnel(
                         _ => {}
                     }
                 }
+                Message::Ping(payload) => {
+                    let _ = out_tx.send(Message::Pong(payload));
+                }
                 Message::Close(_) => break,
                 _ => {}
             }
         }
 
         conns.clear();
+        ping_task.abort();
         writer_task.abort();
     });
 

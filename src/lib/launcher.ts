@@ -113,6 +113,7 @@ export type LocalWorldEndpoint = {
   world_dir: string
   tunnel_active: boolean
   relay_port: number | null
+  tunnel_error?: string | null
 }
 
 export type LocalWorldStartParams = {

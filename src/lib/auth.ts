@@ -138,3 +138,28 @@ export async function refreshStoredProfile(session: AuthSession): Promise<AuthSe
   saveStoredSession(next)
   return next
 }
+
+export async function ensureFreshSession(session: AuthSession, force = false): Promise<AuthSession> {
+  if (session.profile.isOfflinePreview || !session.refreshToken) {
+    return session
+  }
+  if (!force && session.expiresAt) {
+    const expiresMs = Date.parse(session.expiresAt)
+    if (!Number.isNaN(expiresMs) && expiresMs - Date.now() > 60_000) {
+      return session
+    }
+  }
+  try {
+    const refreshed = await platformApi.refresh(session.refreshToken)
+    const next: AuthSession = {
+      ...session,
+      accessToken: refreshed.session.access_token,
+      refreshToken: refreshed.refresh_token,
+      expiresAt: refreshed.session.expires_at,
+    }
+    saveStoredSession(next)
+    return next
+  } catch {
+    return session
+  }
+}
