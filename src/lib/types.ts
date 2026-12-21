@@ -44,9 +44,17 @@ export type WorldOwner = {
   migrated: boolean
 }
 
+export type WorldPluginEntry = {
+  name: string
+  kind: 'paper_plugin' | 'lua_mod'
+  filename: string
+  size_bytes: number
+}
+
 export type World = {
   worldId?: string
   worldKind?: 'realm' | 'singleplayer'
+  seed?: string | null
   name: string
   description?: string | null
   status: string

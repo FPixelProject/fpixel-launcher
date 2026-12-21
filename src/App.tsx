@@ -5,6 +5,7 @@ import { Home } from './components/launcher/Home'
 import { MapMaker } from './components/launcher/MapMaker'
 import { Packages } from './components/launcher/Packages'
 import { Studio } from './components/launcher/Studio'
+import { WorldPluginsList } from './components/launcher/WorldPluginsList'
 import { Worlds } from './components/launcher/Worlds'
 import { Friends } from './components/social/Friends'
 import { ProfileMenu } from './components/social/ProfileMenu'
@@ -17,6 +18,7 @@ import { clearStoredSession, createDevOfflineSession, loadStoredSession, refresh
 import { platformApi, appConfig, type CloudWorldApi } from './lib/config'
 import { isTauriRuntime, launchMinecraft, listenLaunchProgress, type LaunchProgressEvent } from './lib/launcher'
 import {
+  defaultRules,
   descriptions,
   fmt,
   games,
@@ -26,7 +28,7 @@ import {
   playModes,
 } from './lib/data'
 import { button, field, primary } from './lib/styles'
-import type { AuthSession, GuestInvite, Look, Notify, PlayMode, Recent, World } from './lib/types'
+import type { AuthSession, GuestInvite, Look, Notify, PlayMode, Recent, World, WorldRules } from './lib/types'
 
 const RECENT_STORAGE_KEY = 'fpixel-recent-v1'
 
@@ -50,6 +52,7 @@ function mapCloudWorldApi(w: CloudWorldApi): World {
   return {
     worldId: w.world_id,
     worldKind: w.world_kind ?? 'realm',
+    seed: w.world_seed ?? null,
     name: w.name,
     description: w.description,
     status: upper,
@@ -64,6 +67,25 @@ function mapCloudWorldApi(w: CloudWorldApi): World {
     connectAddress: w.connect_address,
     owner: w.owner,
     members: w.members,
+    rules: w.settings
+      ? {
+          ...defaultRules,
+          gamemode: w.settings.gamemode ?? defaultRules.gamemode,
+          difficulty: w.settings.difficulty ?? defaultRules.difficulty,
+          sleep:
+            w.idle_sleep_seconds === 0
+              ? 'Never'
+              : w.idle_sleep_seconds === 900
+                ? '15m'
+                : w.idle_sleep_seconds === 1800
+                  ? '30m'
+                  : '5m',
+          pvp: w.settings.pvp ?? defaultRules.pvp,
+          keep: w.settings.keep_inventory ?? defaultRules.keep,
+          grief: w.settings.mob_griefing ?? defaultRules.grief,
+          daylight: w.settings.daylight_cycle ?? defaultRules.daylight,
+        }
+      : undefined,
   }
 }
 
@@ -85,7 +107,12 @@ export default function App() {
   })
   const [newSoloName, setNewSoloName] = useState('')
   const [newSoloTemplate, setNewSoloTemplate] = useState<'survival_base' | 'creative_plot' | 'void_arena'>('survival_base')
+  const [newSoloSeed, setNewSoloSeed] = useState('')
   const [creatingSolo, setCreatingSolo] = useState(false)
+  const [editingSolo, setEditingSolo] = useState<World | null>(null)
+  const [soloDraftName, setSoloDraftName] = useState('')
+  const [soloDraftRules, setSoloDraftRules] = useState<WorldRules>(defaultRules)
+  const [savingSolo, setSavingSolo] = useState(false)
   const [launchProgress, setLaunchProgress] = useState<LaunchProgressEvent | null>(null)
   const [launchingWorld, setLaunchingWorld] = useState('')
   const [profile, setProfile] = useState(false)
@@ -314,26 +341,47 @@ export default function App() {
       return
     }
 
-    const maxPlayers = target.maxPlayers ?? 8
+    const isSingleplayer = recentMode === 'Singleplayer'
+    const startLabel = isSingleplayer ? 'Singleplayer World' : 'Cloud Realm'
+    const maxPlayers = target.maxPlayers ?? (isSingleplayer ? 4 : 8)
     const idleSleep = target.idleSleepSeconds ?? 300
     const wasSleeping = target.status !== 'ACTIVE'
     setWorlds((prev) =>
       prev.map((w) =>
         (w.worldId || w.name) === key
-          ? { ...w, status: 'STARTING', info: 'Ensuring cloud world container is running...' }
+          ? { ...w, status: 'STARTING', info: `Starting ${startLabel.toLowerCase()}...` }
           : w,
       ),
     )
     setLaunchProgress({
       status: 'launching',
-      stage: wasSleeping ? 'Waking Cloud World' : 'Checking Cloud World',
-      message: `Ensuring container for ${target.name} is running...`,
-      progress: 2,
+      stage: wasSleeping ? `Starting ${startLabel}` : `Checking ${startLabel}`,
+      message: `Preparing ${target.name}...`,
+      progress: 8,
       world_name: target.name,
       connect_address: '',
     })
+    const progressSteps = [25, 45, 65, 80]
+    let stepIdx = 0
+    const progressTimer = window.setInterval(() => {
+      const next = progressSteps[Math.min(stepIdx, progressSteps.length - 1)]
+      stepIdx += 1
+      setLaunchProgress((prev) =>
+        prev && prev.status === 'launching' && prev.world_name === target.name
+          ? {
+              ...prev,
+              progress: Math.max(prev.progress, next),
+              message:
+                next >= 65
+                  ? `Waiting for ${target.name} to finish booting...`
+                  : `Starting ${target.name} runtime...`,
+            }
+          : prev,
+      )
+    }, 2500)
     try {
       const res = await platformApi.startCloudWorld(session.accessToken, target.worldId)
+      window.clearInterval(progressTimer)
       connectAddress = res.world.connect_address
       proxyAddress = res.proxy_address ?? null
       proxyTransferred = res.proxy_transferred === true
@@ -358,6 +406,7 @@ export default function App() {
         ),
       )
     } catch (err) {
+      window.clearInterval(progressTimer)
       setWorlds((prev) =>
         prev.map((w) =>
           (w.worldId || w.name) === key
@@ -381,6 +430,8 @@ export default function App() {
       setLaunchingWorld('')
       notify(msg)
       return
+    } finally {
+      window.clearInterval(progressTimer)
     }
 
     if (proxyTransferred) {
@@ -448,17 +499,80 @@ export default function App() {
         name: trimmed,
         template_id: newSoloTemplate,
         world_kind: 'singleplayer',
+        seed: newSoloSeed.trim() || null,
         max_players: 4,
       })
       const created = mapCloudWorldApi(res.world)
       setWorlds((prev) => [created, ...prev])
       setNewSoloName('')
+      setNewSoloSeed('')
       notify(`Created ${created.name} — starting via FPixel Proxy...`)
       void handleStartAndJoinWorld(created, 'Singleplayer')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to create singleplayer world.')
     } finally {
       setCreatingSolo(false)
+    }
+  }
+
+  function openSoloEdit(w: World) {
+    setChoice(null)
+    setEditingSolo(w)
+    setSoloDraftName(w.name)
+    setSoloDraftRules(
+      w.rules || {
+        ...defaultRules,
+        gamemode: w.type === 'Creative Flat' ? 'Creative' : 'Survival',
+        sleep:
+          w.idleSleepSeconds === 0
+            ? 'Never'
+            : w.idleSleepSeconds === 900
+              ? '15m'
+              : w.idleSleepSeconds === 1800
+                ? '30m'
+                : '5m',
+      },
+    )
+  }
+
+  async function handleSaveSoloEdit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!session || !editingSolo?.worldId || savingSolo) return
+    const trimmed = soloDraftName.trim()
+    if (!trimmed) {
+      notify('World name cannot be empty.')
+      return
+    }
+    const idleSleepSeconds =
+      soloDraftRules.sleep === 'Never'
+        ? 0
+        : soloDraftRules.sleep === '15m'
+          ? 900
+          : soloDraftRules.sleep === '30m'
+            ? 1800
+            : 300
+    setSavingSolo(true)
+    try {
+      const res = await platformApi.updateCloudWorld(session.accessToken, editingSolo.worldId, {
+        name: trimmed,
+        idle_sleep_seconds: idleSleepSeconds,
+        settings: {
+          gamemode: soloDraftRules.gamemode,
+          difficulty: soloDraftRules.difficulty,
+          pvp: soloDraftRules.pvp,
+          keep_inventory: soloDraftRules.keep,
+          mob_griefing: soloDraftRules.grief,
+          daylight_cycle: soloDraftRules.daylight,
+        },
+      })
+      const updated = mapCloudWorldApi(res.world)
+      setWorlds((prev) => prev.map((w) => (w.worldId === updated.worldId ? updated : w)))
+      setEditingSolo(null)
+      notify(`Settings saved for ${updated.name}`)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to save world settings.')
+    } finally {
+      setSavingSolo(false)
     }
   }
 
@@ -820,6 +934,14 @@ export default function App() {
                     <option value="void_arena">Void Arena</option>
                   </select>
                 </div>
+                <input
+                  className={field}
+                  placeholder="Optional world seed (leave empty for random)"
+                  maxLength={128}
+                  value={newSoloSeed}
+                  onChange={(e) => setNewSoloSeed(e.target.value)}
+                  disabled={creatingSolo}
+                />
                 <button className={primary} disabled={creatingSolo || session.profile.isOfflinePreview}>
                   <Icon name="plus" size={14} />
                   {creatingSolo ? 'Creating...' : 'Create & Play'}
@@ -869,8 +991,15 @@ export default function App() {
                         <div className="truncate font-bold text-white">{w.name}</div>
                         <div className="font-mono text-xs text-muted">
                           {w.status} · {w.type}
+                          {w.seed ? ` · Seed ${w.seed}` : ''}
                         </div>
                       </div>
+                      <button
+                        className={`${button} min-h-9! px-2.5! text-xs`}
+                        onClick={() => openSoloEdit(w)}
+                      >
+                        Edit / Settings
+                      </button>
                       <button
                         className={`${button} min-h-9! px-2.5! text-xs`}
                         onClick={() => {
@@ -925,6 +1054,113 @@ export default function App() {
               Manage Realms
             </button>
           )}
+        </Modal>
+      )}
+
+      {editingSolo && (
+        <Modal title={`Edit ${editingSolo.name}`} close={() => setEditingSolo(null)} wide>
+          <div className="grid gap-3 sm:grid-cols-[1.2fr_1fr]">
+            <form className="recess grid gap-2.5 bg-slot p-3" onSubmit={(e) => void handleSaveSoloEdit(e)}>
+              <h3 className="font-bold text-white">Game Settings</h3>
+              {editingSolo.seed && (
+                <p className="font-mono text-xs text-ice">Seed: {editingSolo.seed}</p>
+              )}
+              <label className="grid gap-1 text-xs text-muted">
+                World name
+                <input
+                  className={field}
+                  maxLength={64}
+                  value={soloDraftName}
+                  onChange={(e) => setSoloDraftName(e.target.value)}
+                  required
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="grid gap-1 text-xs text-muted">
+                  Gamemode
+                  <select
+                    className={field}
+                    value={soloDraftRules.gamemode}
+                    onChange={(e) => setSoloDraftRules((r) => ({ ...r, gamemode: e.target.value }))}
+                  >
+                    <option>Survival</option>
+                    <option>Creative</option>
+                    <option>Adventure</option>
+                  </select>
+                </label>
+                <label className="grid gap-1 text-xs text-muted">
+                  Difficulty
+                  <select
+                    className={field}
+                    value={soloDraftRules.difficulty}
+                    onChange={(e) => setSoloDraftRules((r) => ({ ...r, difficulty: e.target.value }))}
+                  >
+                    <option>Peaceful</option>
+                    <option>Easy</option>
+                    <option>Normal</option>
+                    <option>Hard</option>
+                  </select>
+                </label>
+              </div>
+              <label className="grid gap-1 text-xs text-muted">
+                Auto-sleep timeout
+                <select
+                  className={field}
+                  value={soloDraftRules.sleep}
+                  onChange={(e) => setSoloDraftRules((r) => ({ ...r, sleep: e.target.value }))}
+                >
+                  <option>5m</option>
+                  <option>15m</option>
+                  <option>30m</option>
+                  <option>Never</option>
+                </select>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5 text-xs">
+                {(
+                  [
+                    ['pvp', 'PvP'],
+                    ['keep', 'Keep Inventory'],
+                    ['grief', 'Mob Griefing'],
+                    ['daylight', 'Daylight Cycle'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <label key={k} className="flex items-center gap-2 border border-edge bg-[#1a1b22] px-2 py-1.5">
+                    <input
+                      type="checkbox"
+                      checked={soloDraftRules[k]}
+                      onChange={(e) => setSoloDraftRules((r) => ({ ...r, [k]: e.target.checked }))}
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              <button className={primary} disabled={savingSolo}>
+                {savingSolo ? 'Saving...' : 'Save World Settings'}
+              </button>
+            </form>
+            <div className="grid gap-3 content-start">
+              <WorldPluginsList worldId={editingSolo.worldId} accessToken={session.accessToken} />
+              <div className="recess grid gap-2 bg-slot p-3 text-xs text-muted">
+                <div>
+                  <strong className="text-white">Template:</strong> {editingSolo.type}
+                </div>
+                <div>
+                  <strong className="text-white">Status:</strong> {editingSolo.status}
+                </div>
+                <button
+                  type="button"
+                  className={`${primary} mt-1 w-full`}
+                  onClick={() => {
+                    const target = editingSolo
+                    setEditingSolo(null)
+                    void handleStartAndJoinWorld(target, 'Singleplayer')
+                  }}
+                >
+                  <Icon name="play" size={12} className="fill-current" /> Play World
+                </button>
+              </div>
+            </div>
+          </div>
         </Modal>
       )}
 

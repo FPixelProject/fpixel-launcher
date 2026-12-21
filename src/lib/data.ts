@@ -33,8 +33,8 @@ export const overlayTabs = [
 ]
 
 export const playModes = [
-  { name: 'Singleplayer', detail: 'Local Worlds', icon: 'cube', tone: '#a4ebb0' },
-  { name: 'Realms', detail: 'Shared Cloud Worlds', icon: 'cloud', tone: '#74d5ff' },
+  { name: 'Singleplayer', detail: 'Private Solo Worlds', icon: 'cube', tone: '#a4ebb0' },
+  { name: 'Realms', detail: 'Shared Cloud Realms', icon: 'cloud', tone: '#74d5ff' },
   { name: 'Minigames', detail: 'Lobbies & Queues', icon: 'pad', tone: '#d6b8ff' },
 ] as const
 

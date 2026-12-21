@@ -6,6 +6,7 @@ import type { AuthProfile, Notify, World, WorldMember, WorldOwner, WorldRules } 
 import { Icon } from '../ui/Icon'
 import { Modal } from '../ui/Modal'
 import { SceneArt } from '../ui/SceneArt'
+import { WorldPluginsList } from './WorldPluginsList'
 
 function formatTemplate(templateId: string): string {
   const normalized = templateId.toLowerCase()
@@ -188,6 +189,7 @@ export function Worlds({
   const [live, setLive] = useState(false)
   const [loading, setLoading] = useState(false)
   const [create, setCreate] = useState(false)
+  const [creating, setCreating] = useState(false)
   const [detail, setDetail] = useState('')
   const [busyKey, setBusyKey] = useState('')
   const [savingSettings, setSavingSettings] = useState(false)
@@ -210,6 +212,7 @@ export function Worlds({
         const mapped: World[] = res.worlds.map((w) => ({
           worldId: w.world_id,
           worldKind: w.world_kind ?? 'realm',
+          seed: w.world_seed ?? null,
           name: w.name,
           description: w.description,
           status: w.state.toUpperCase(),
@@ -224,6 +227,18 @@ export function Worlds({
           connectAddress: w.connect_address,
           owner: w.owner,
           members: w.members,
+          rules: w.settings
+            ? {
+                ...defaultRules,
+                gamemode: w.settings.gamemode ?? defaultRules.gamemode,
+                difficulty: w.settings.difficulty ?? defaultRules.difficulty,
+                sleep: sleepSecondsToLabel(w.idle_sleep_seconds),
+                pvp: w.settings.pvp ?? defaultRules.pvp,
+                keep: w.settings.keep_inventory ?? defaultRules.keep,
+                grief: w.settings.mob_griefing ?? defaultRules.grief,
+                daylight: w.settings.daylight_cycle ?? defaultRules.daylight,
+              }
+            : undefined,
         }))
         setWorlds(mapped)
         setLive(true)
@@ -374,7 +389,7 @@ export function Worlds({
               }`}
         </span>
         <button className={primary} onClick={() => setCreate(true)}>
-          <Icon name="plus" /> Create Cloud World
+          <Icon name="plus" /> Create Cloud Realm
         </button>
       </div>
       {!loading && realmWorlds.length === 0 ? (
@@ -479,22 +494,67 @@ export function Worlds({
       </div>
 
       {create && (
-        <Modal title="Create Cloud World" close={() => setCreate(false)}>
+        <Modal title="Create Cloud Realm" close={() => setCreate(false)}>
           <form
             className="grid gap-4"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault()
+              if (creating) return
               const data = new FormData(e.currentTarget)
               const name = String(data.get('world')).trim()
               const type = String(data.get('type'))
+              const seed = String(data.get('seed') || '').trim() || null
               if (!name) return
               if (worlds.some((w) => w.name.toLowerCase() === name.toLowerCase())) {
                 notify('A world with that name already exists')
                 return
               }
+              const templateId =
+                type === 'Creative Flat' ? 'creative_plot' : type === 'Void Arena' ? 'void_arena' : 'survival_base'
+              if (live && isLiveToken && accessToken) {
+                setCreating(true)
+                try {
+                  const res = await platformApi.createCloudWorld(accessToken, {
+                    name,
+                    template_id: templateId,
+                    world_kind: 'realm',
+                    seed,
+                    max_players: 8,
+                  })
+                  const w = res.world
+                  setWorlds((prev) => [
+                    {
+                      worldId: w.world_id,
+                      worldKind: w.world_kind ?? 'realm',
+                      seed: w.world_seed ?? null,
+                      name: w.name,
+                      description: w.description,
+                      status: w.state.toUpperCase(),
+                      info: formatWorldInfo(w.state, w.max_players, w.idle_sleep_seconds),
+                      type: formatTemplate(w.template_id),
+                      size: 0,
+                      art: templateId === 'void_arena' ? 2 : templateId === 'creative_plot' ? 4 : 5,
+                      maxPlayers: w.max_players,
+                      idleSleepSeconds: w.idle_sleep_seconds,
+                      owner: w.owner,
+                      members: w.members,
+                    },
+                    ...prev,
+                  ])
+                  setCreate(false)
+                  notify(`${name} created`)
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : `Failed to create ${name}`)
+                } finally {
+                  setCreating(false)
+                }
+                return
+              }
               setWorlds([
                 ...worlds,
                 {
+                  worldKind: 'realm',
+                  seed,
                   name,
                   type,
                   status: 'SLEEPING',
@@ -510,18 +570,30 @@ export function Worlds({
             }}
           >
             <label className="grid gap-2">
-              World name
-              <input name="world" className={field} required maxLength={32} />
+              Realm name
+              <input name="world" className={field} required maxLength={64} disabled={creating} />
             </label>
             <label className="grid gap-2">
               Template
-              <select className={field} name="type">
+              <select className={field} name="type" disabled={creating}>
                 {['Survival', 'Void Arena', 'Creative Flat'].map((v) => (
                   <option key={v}>{v}</option>
                 ))}
               </select>
             </label>
-            <button className={primary}>Create World</button>
+            <label className="grid gap-2">
+              World seed <span className="text-xs text-muted">(optional — leave empty for random)</span>
+              <input
+                name="seed"
+                className={field}
+                maxLength={128}
+                placeholder="e.g. 67676969"
+                disabled={creating}
+              />
+            </label>
+            <button className={primary} disabled={creating}>
+              {creating ? 'Creating...' : 'Create Realm'}
+            </button>
           </form>
         </Modal>
       )}
@@ -534,6 +606,9 @@ export function Worlds({
               <p className="mt-1 text-sm text-muted">
                 {current.type} · {current.size} MB · {current.status}
               </p>
+              {current.seed && (
+                <p className="mt-1 font-mono text-xs text-ice">Seed: {current.seed}</p>
+              )}
               <dl className="my-3 grid gap-2 text-sm">
                 {buildRoleList(current).length > 0 ? (
                   buildRoleList(current).map((m) => {
@@ -589,57 +664,68 @@ export function Worlds({
                 </button>
               </div>
             </section>
-            <WorldSettings
-              world={current}
-              isOwner={Boolean(!current.owner || current.owner.fpixel_uuid === user.fpixel_uuid)}
-              saving={savingSettings}
-              save={async (rules) => {
-                const idleSleepSeconds = sleepLabelToSeconds(rules.sleep)
-                if (live && isLiveToken && accessToken && current.worldId) {
-                  setSavingSettings(true)
-                  try {
-                    const res = await platformApi.updateCloudWorld(accessToken, current.worldId, {
-                      idle_sleep_seconds: idleSleepSeconds,
-                    })
-                    setWorlds((prev) =>
-                      prev.map((w) =>
-                        worldKey(w) === detail
-                          ? {
-                              ...w,
-                              rules,
-                              idleSleepSeconds: res.world.idle_sleep_seconds,
-                              info:
-                                res.world.state === 'sleeping'
-                                  ? formatWorldInfo(
-                                      res.world.state,
-                                      res.world.max_players,
-                                      res.world.idle_sleep_seconds,
-                                    )
-                                  : w.info,
-                            }
-                          : w,
-                      ),
-                    )
-                    setDetail('')
-                    notify(`Settings saved for ${current.name}`)
-                  } catch (err) {
-                    notify(err instanceof Error ? err.message : `Failed to save settings for ${current.name}`)
-                  } finally {
-                    setSavingSettings(false)
+            <div className="grid gap-3">
+              <WorldSettings
+                world={current}
+                isOwner={Boolean(!current.owner || current.owner.fpixel_uuid === user.fpixel_uuid)}
+                saving={savingSettings}
+                save={async (rules) => {
+                  const idleSleepSeconds = sleepLabelToSeconds(rules.sleep)
+                  if (live && isLiveToken && accessToken && current.worldId) {
+                    setSavingSettings(true)
+                    try {
+                      const res = await platformApi.updateCloudWorld(accessToken, current.worldId, {
+                        idle_sleep_seconds: idleSleepSeconds,
+                        settings: {
+                          gamemode: rules.gamemode,
+                          difficulty: rules.difficulty,
+                          pvp: rules.pvp,
+                          keep_inventory: rules.keep,
+                          mob_griefing: rules.grief,
+                          daylight_cycle: rules.daylight,
+                        },
+                      })
+                      setWorlds((prev) =>
+                        prev.map((w) =>
+                          worldKey(w) === detail
+                            ? {
+                                ...w,
+                                rules,
+                                idleSleepSeconds: res.world.idle_sleep_seconds,
+                                info:
+                                  res.world.state === 'sleeping'
+                                    ? formatWorldInfo(
+                                        res.world.state,
+                                        res.world.max_players,
+                                        res.world.idle_sleep_seconds,
+                                      )
+                                    : w.info,
+                              }
+                            : w,
+                        ),
+                      )
+                      setDetail('')
+                      notify(`Settings saved for ${current.name}`)
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : `Failed to save settings for ${current.name}`)
+                    } finally {
+                      setSavingSettings(false)
+                    }
+                    return
                   }
-                  return
-                }
-                setWorlds((prev) =>
-                  prev.map((w) =>
-                    worldKey(w) === detail
-                      ? { ...w, rules, idleSleepSeconds, info: w.status === 'SLEEPING' ? sleepText(rules.sleep) : w.info }
-                      : w,
-                  ),
-                )
-                setDetail('')
-                notify(`Settings saved for ${current.name}`)
-              }}
-            />
+                  setWorlds((prev) =>
+                    prev.map((w) =>
+                      worldKey(w) === detail
+                        ? { ...w, rules, idleSleepSeconds, info: w.status === 'SLEEPING' ? sleepText(rules.sleep) : w.info }
+                        : w,
+                    ),
+                  )
+                  setDetail('')
+                  notify(`Settings saved for ${current.name}`)
+                }}
+              />
+              <WorldPluginsList worldId={current.worldId} accessToken={accessToken} />
+            </div>
           </div>
         </Modal>
       )}

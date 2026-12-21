@@ -144,10 +144,19 @@ export type CloudWorldApi = {
   description: string | null
   template_id: string
   world_kind?: 'realm' | 'singleplayer'
+  world_seed?: string | null
   state: 'sleeping' | 'starting' | 'active' | 'saving'
   max_players: number
   idle_sleep_seconds: number
   members: CloudWorldMemberApi[]
+  settings?: {
+    gamemode?: string
+    difficulty?: string
+    pvp?: boolean
+    keep_inventory?: boolean
+    mob_griefing?: boolean
+    daylight_cycle?: boolean
+  } | null
   storage_size_bytes: number
   connect_host: string | null
   connect_port: number | null
@@ -294,8 +303,17 @@ export const platformApi = {
       name: string
       template_id?: string
       world_kind?: 'realm' | 'singleplayer'
+      seed?: string | null
       max_players?: number
       description?: string | null
+      settings?: {
+        gamemode?: string
+        difficulty?: string
+        pvp?: boolean
+        keep_inventory?: boolean
+        mob_griefing?: boolean
+        daylight_cycle?: boolean
+      }
     },
   ): Promise<{ world: CloudWorldApi }> {
     return requestPlatformJson('/cloud-worlds', {
@@ -386,10 +404,42 @@ export const platformApi = {
     })
   },
 
+  async getWorldPlugins(
+    accessToken: string,
+    worldId: string,
+  ): Promise<{
+    plugins: Array<{
+      name: string
+      kind: 'paper_plugin' | 'lua_mod'
+      filename: string
+      size_bytes: number
+    }>
+  }> {
+    return requestPlatformJson(`/cloud-worlds/${encodeURIComponent(worldId)}/plugins`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    })
+  },
+
   async updateCloudWorld(
     accessToken: string,
     worldId: string,
-    payload: { name?: string; description?: string | null; max_players?: number; idle_sleep_seconds?: number },
+    payload: {
+      name?: string
+      description?: string | null
+      max_players?: number
+      idle_sleep_seconds?: number
+      settings?: {
+        gamemode?: string
+        difficulty?: string
+        pvp?: boolean
+        keep_inventory?: boolean
+        mob_griefing?: boolean
+        daylight_cycle?: boolean
+      }
+    },
   ): Promise<{ world: CloudWorldApi }> {
     return requestPlatformJson(`/cloud-worlds/${encodeURIComponent(worldId)}`, {
       method: 'PATCH',
