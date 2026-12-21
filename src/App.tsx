@@ -527,7 +527,12 @@ export default function App() {
             : w,
         ),
       )
-      const msg = err instanceof Error ? err.message : `Failed to start ${target.name}.`
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string' && err.trim()
+            ? err
+            : `Failed to start ${target.name}.`
       setLaunchProgress({
         status: 'error',
         stage: 'Start failed',

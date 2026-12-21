@@ -265,6 +265,87 @@ async fn wait_for_local_tcp(port: u16, child: &mut Child, timeout_secs: u64) -> 
     ))
 }
 
+async fn cleanup_orphaned_world_process(world_dir: &Path) {
+    let pid_path = world_dir.join("server.pid");
+    let Ok(raw) = tokio::fs::read_to_string(&pid_path).await else {
+        return;
+    };
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        let _ = tokio::fs::remove_file(&pid_path).await;
+        return;
+    };
+    if pid > 0 {
+        #[cfg(unix)]
+        {
+            let pid_str = pid.to_string();
+            let alive = Command::new("kill")
+                .args(["-0", &pid_str])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if alive {
+                eprintln!("[local_world] terminating orphaned Paper process PID {pid}");
+                let _ = Command::new("kill")
+                    .args(["-TERM", &pid_str])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut still_alive = true;
+                while Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    still_alive = Command::new("kill")
+                        .args(["-0", &pid_str])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .await
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+                    if !still_alive {
+                        break;
+                    }
+                }
+                if still_alive {
+                    let _ = Command::new("kill")
+                        .args(["-KILL", &pid_str])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let pid_str = pid.to_string();
+            let ok = Command::new("taskkill")
+                .args(["/PID", &pid_str, "/T"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !ok {
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid_str, "/T", "/F"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+    let _ = tokio::fs::remove_file(&pid_path).await;
+}
+
 async fn shutdown_world_process(mut entry: RunningLocalWorld) {
     if let Some(mut stdin) = entry.stdin.take() {
         let _ = stdin.write_all(b"save-all\nstop\n").await;
@@ -277,6 +358,7 @@ async fn shutdown_world_process(mut entry: RunningLocalWorld) {
             let _ = entry.child.wait().await;
         }
     }
+    let _ = tokio::fs::remove_file(Path::new(&entry.world_dir).join("server.pid")).await;
 }
 
 #[tauri::command]
@@ -381,6 +463,7 @@ pub async fn start_local_singleplayer_world(
     let world_dir = app_data_dir.join("singleplayer-worlds").join(&world_id);
     std::fs::create_dir_all(world_dir.join("config"))
         .map_err(|e| format!("Failed to create local singleplayer directory: {e}"))?;
+    cleanup_orphaned_world_process(&world_dir).await;
     let world_dir_str = world_dir.display().to_string();
 
     // Open outbound reverse WebSocket tunnel to fpixel.nl so invited 1x Guests (and host)
@@ -434,7 +517,8 @@ pub async fn start_local_singleplayer_world(
         .current_dir(&world_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
 
     #[cfg(target_os = "windows")]
     {
@@ -446,6 +530,10 @@ pub async fn start_local_singleplayer_world(
         .spawn()
         .map_err(|e| format!("Failed to launch local Paper {PAPER_TARGET_VERSION} server: {e}"))?;
     let pid = child.id().unwrap_or(0);
+    let pid_path = world_dir.join("server.pid");
+    if pid > 0 {
+        let _ = tokio::fs::write(&pid_path, pid.to_string()).await;
+    }
     let stdin = child.stdin.take();
 
     if let Some(ref t) = opened_tunnel {
@@ -455,6 +543,7 @@ pub async fn start_local_singleplayer_world(
     if let Err(err) = wait_for_local_tcp(port, &mut child, 90).await {
         tunnel::close_singleplayer_tunnel(&tunnel_state, &world_id).await;
         let _ = child.kill().await;
+        let _ = tokio::fs::remove_file(&pid_path).await;
         return Err(err);
     }
 
