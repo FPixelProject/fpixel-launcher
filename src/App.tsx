@@ -55,13 +55,13 @@ function buildMultiplayerServerList(recentEntries: Recent[], fallbackAddress?: s
     trimmedFallback.startsWith('127.0.0.1') || trimmedFallback.startsWith('localhost')
   const primaryAddress =
     trimmedFallback && !isLocalOnly ? trimmedFallback : DEFAULT_PROXY_ADDRESS
-  const servers: ServerListEntry[] = [{ name: 'FPixel v3 Network', ip: primaryAddress }]
-  const seen = new Set<string>(['FPixel v3 Network'])
+  const servers: ServerListEntry[] = []
+  const seen = new Set<string>()
   for (const r of recentEntries) {
     const label = `FPixel · ${r.name}`.trim()
     if (!r.name.trim() || seen.has(label)) continue
     seen.add(label)
-    servers.push({ name: label, ip: DEFAULT_PROXY_ADDRESS })
+    servers.push({ name: label, ip: primaryAddress })
   }
   return servers
 }
