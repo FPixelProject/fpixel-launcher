@@ -293,17 +293,18 @@ export function Worlds({
                   info: formatWorldInfo(res.world.state, res.world.max_players, res.world.idle_sleep_seconds),
                   connectHost: res.world.connect_host,
                   connectPort: res.world.connect_port,
-                  connectAddress: res.world.connect_address,
+                  connectAddress: res.proxy_address || res.world.connect_address,
                   owner: res.world.owner,
                   members: res.world.members,
                 }
               : w,
           ),
         )
+        const displayAddr = res.proxy_address || res.world.connect_address
         notify(
           res.engine_synced
-            ? res.world.connect_address
-              ? `${target.name} online at ${res.world.connect_address}`
+            ? displayAddr
+              ? `${target.name} online at ${displayAddr}`
               : `${target.name} is online and ready to join`
             : `${target.name} marked active`,
         )

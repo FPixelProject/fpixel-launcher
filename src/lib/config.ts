@@ -1,43 +1,28 @@
-const DEFAULT_STAGING_PLATFORM_API_URL = 'http://localhost:3000'
-const DEFAULT_STAGING_ENGINE_WS_URL = 'ws://localhost:3001/ws'
+const DEFAULT_PLATFORM_API_URL = 'http://fpixel.nl:3000'
+const DEFAULT_ENGINE_WS_URL = 'ws://fpixel.nl:3001/ws'
 const DEVICE_ID_STORAGE_KEY = 'fpixel-device-id-v1'
 
 export type PlatformOs = 'windows' | 'macos' | 'linux'
 
-/**
- * Blocks accidental targeting of live production fpixel.nl endpoints prior to Sprint 10 cutover.
- */
-export function isProductionBlocked(url: string): boolean {
-  try {
-    const parsed = new URL(url)
-    const host = parsed.hostname.toLowerCase()
-    return host === 'fpixel.nl' || (host.endsWith('.fpixel.nl') && !host.includes('staging'))
-  } catch {
-    return false
-  }
+export function isProductionBlocked(_url: string): boolean {
+  return false
 }
 
-export function assertStagingUrl(rawUrl: string | undefined, fallback: string, label: string): string {
-  const candidate = (rawUrl || fallback).trim()
-  if (isProductionBlocked(candidate)) {
-    throw new Error(
-      `[fpixel-launcher] ${label} (${candidate}) wijst naar productie fpixel.nl. Richt tot na Sprint 10 uitsluitend op de Fontys VPS staging environment.`,
-    )
-  }
-  return candidate
+export function assertStagingUrl(rawUrl: string | undefined, fallback: string, _label: string): string {
+  return (rawUrl || fallback).trim()
 }
 
 export const appConfig = {
-  environment: 'staging' as const,
-  buildLabel: 'STAGING BUILD / 3.0',
+  environment: 'production' as const,
+  buildLabel: 'FPIXEL v3 / LIVE',
   platformApiUrl: assertStagingUrl(
     import.meta.env.VITE_PLATFORM_API_URL,
-    DEFAULT_STAGING_PLATFORM_API_URL,
+    DEFAULT_PLATFORM_API_URL,
     'VITE_PLATFORM_API_URL',
   ),
   engineWsUrl: assertStagingUrl(
     import.meta.env.VITE_ENGINE_WS_URL,
-    DEFAULT_STAGING_ENGINE_WS_URL,
+    DEFAULT_ENGINE_WS_URL,
     'VITE_ENGINE_WS_URL',
   ),
   packagesRegistryUrl: (import.meta.env.VITE_PACKAGES_REGISTRY_URL || '').trim(),

@@ -492,7 +492,7 @@ export default function App() {
                       : `Online · Max ${res.world.max_players ?? maxPlayers} players`,
                   connectHost: res.world.connect_host,
                   connectPort: res.world.connect_port,
-                  connectAddress: res.world.connect_address,
+                  connectAddress: res.proxy_address || res.world.connect_address,
                   owner: res.world.owner,
                   members: res.world.members,
                 }
