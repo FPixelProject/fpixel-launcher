@@ -66,7 +66,7 @@ public final class FPixelClientRuntime {
         final boolean slim = "slim".equalsIgnoreCase(System.getProperty("fpixel.skin.model", "classic").trim());
         final String apiUrl = platformApiUrl;
 
-        registerPortalTexture();
+        ensurePortalTextureOnRenderThread();
 
         Thread bootstrap = new Thread(() -> {
             try {
@@ -103,27 +103,25 @@ public final class FPixelClientRuntime {
         bootstrap.start();
     }
 
-    private static void registerPortalTexture() {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null) {
+    public static void ensurePortalTextureOnRenderThread() {
+        if (portalLoaded) {
             return;
         }
-        mc.execute(() -> {
-            if (portalLoaded) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getTextureManager() == null) {
+            return;
+        }
+        try (InputStream is = FPixelClientRuntime.class.getResourceAsStream("/nl/fpixel/loader/assets/portal.png")) {
+            if (is == null) {
                 return;
             }
-            try (InputStream is = FPixelClientRuntime.class.getResourceAsStream("/nl/fpixel/loader/assets/portal.png")) {
-                if (is == null) {
-                    return;
-                }
-                NativeImage img = NativeImage.read(is);
-                DynamicTexture tex = new DynamicTexture(() -> PORTAL_ID.toString(), img);
-                Minecraft.getInstance().getTextureManager().register(PORTAL_ID, tex);
-                portalLoaded = true;
-            } catch (Exception ex) {
-                System.err.println("[FPixelLoader] Failed registering portal backdrop: " + ex.getMessage());
-            }
-        });
+            NativeImage img = NativeImage.read(is);
+            DynamicTexture tex = new DynamicTexture(() -> PORTAL_ID.toString(), img);
+            mc.getTextureManager().register(PORTAL_ID, tex);
+            portalLoaded = true;
+        } catch (Exception ex) {
+            System.err.println("[FPixelLoader] Failed registering portal backdrop: " + ex.getMessage());
+        }
     }
 
     public static boolean hasPortalTexture() {

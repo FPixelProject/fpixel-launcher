@@ -7,6 +7,7 @@ import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.LoadingOverlay;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.server.packs.resources.ReloadInstance;
 import net.minecraft.util.Util;
 
@@ -33,6 +34,7 @@ public final class FPixelSplashOverlay {
         float partialTick
     ) {
         FPixelClientRuntime.ensureInitialized();
+        FPixelClientRuntime.ensurePortalTextureOnRenderThread();
         Minecraft mc = Minecraft.getInstance();
         if (mc == null) {
             return;
@@ -71,8 +73,35 @@ public final class FPixelSplashOverlay {
             ? 1.0f
             : Math.max(0.0f, Math.min(1.0f, vanillaProgress * 0.75f + bootProgress * 0.25f));
 
-        // Full-screen Dark Mode background gradient
-        gui.fillGradient(0, 0, screenW, screenH, withAlpha(0x080B11, alpha), withAlpha(0x101B29, alpha));
+        // Portal backdrop (matching TitleScreen) with dark atmospheric vignette
+        if (FPixelClientRuntime.hasPortalTexture()) {
+            float screenRatio = (float) screenW / Math.max(1, screenH);
+            float texRatio = (float) FPixelClientRuntime.PORTAL_W / FPixelClientRuntime.PORTAL_H;
+            float u = 0f;
+            float v = 0f;
+            int rw = FPixelClientRuntime.PORTAL_W;
+            int rh = FPixelClientRuntime.PORTAL_H;
+            if (screenRatio > texRatio) {
+                rh = Math.round(FPixelClientRuntime.PORTAL_W / screenRatio);
+                v = (FPixelClientRuntime.PORTAL_H - rh) / 2f;
+            } else {
+                rw = Math.round(FPixelClientRuntime.PORTAL_H * screenRatio);
+                u = (FPixelClientRuntime.PORTAL_W - rw) / 2f;
+            }
+            gui.blit(
+                RenderPipelines.GUI_TEXTURED,
+                FPixelClientRuntime.PORTAL_ID,
+                0, 0, u, v, screenW, screenH, rw, rh,
+                FPixelClientRuntime.PORTAL_W, FPixelClientRuntime.PORTAL_H
+            );
+            gui.fillGradient(
+                0, 0, screenW, screenH,
+                withAlpha(0x0A0F18, alpha * 0.62f),
+                withAlpha(0x0A0F18, alpha * 0.82f)
+            );
+        } else {
+            gui.fillGradient(0, 0, screenW, screenH, withAlpha(0x080B11, alpha), withAlpha(0x101B29, alpha));
+        }
 
         // Subtle animated ice-blue ambient pulse band behind emblem
         int cx = screenW / 2;
@@ -98,20 +127,15 @@ public final class FPixelSplashOverlay {
         String ver = "V3";
         int totalTitleW = measurePixelText(brand, titlePx) + measurePixelText(ver, titlePx);
         int titleX = cx - totalTitleW / 2;
-        int titleY = cy + 16;
+        int titleY = cy + 18;
         drawPixelText(gui, brand, titleX, titleY, titlePx, withAlpha(0xFFFFFF, alpha));
         drawPixelText(gui, ver, titleX + measurePixelText(brand, titlePx), titleY, titlePx, withAlpha(0x57C7FF, alpha));
-
-        // Subtitle: "NATIVE RUNTIME · API V3"
-        String subtitle = "NATIVE RUNTIME · API V3";
-        int subW = measurePixelText(subtitle, 1);
-        drawPixelText(gui, subtitle, cx - subW / 2, titleY + 7 * titlePx + 7, 1, withAlpha(0x8CA2B8, alpha));
 
         // Bottom loading bar track
         int barW = Math.max(180, Math.min(360, screenW - 80));
         int barH = 10;
         int barX = cx - barW / 2;
-        int barY = Math.min(screenH - 42, cy + 76);
+        int barY = Math.min(screenH - 42, cy + 72);
 
         gui.fill(barX - 1, barY - 1, barX + barW + 1, barY + barH + 1, withAlpha(0x393E4A, alpha));
         gui.fill(barX, barY, barX + barW, barY + barH, withAlpha(0x101217, alpha));
