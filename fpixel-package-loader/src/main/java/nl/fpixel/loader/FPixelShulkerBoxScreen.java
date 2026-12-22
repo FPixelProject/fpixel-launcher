@@ -35,14 +35,18 @@ public class FPixelShulkerBoxScreen extends ShulkerBoxScreen {
 
     @Override
     protected void extractLabels(GuiGraphicsExtractor gui, int mouseX, int mouseY) {
+        gui.pose().pushMatrix();
+        gui.pose().translate((float) this.inventoryLabelX, (float) (this.inventoryLabelY + 1));
+        gui.pose().scale(0.85f, 0.85f);
         gui.text(
             this.font,
             "Player Inventory",
-            this.inventoryLabelX,
-            this.inventoryLabelY,
+            0,
+            0,
             FPixelContainerScreen.COL_TEXT,
             false
         );
+        gui.pose().popMatrix();
     }
 
     @Override

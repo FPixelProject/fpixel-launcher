@@ -57,7 +57,11 @@ public class FPixelContainerScreen extends ContainerScreen {
 
     @Override
     protected void extractLabels(GuiGraphicsExtractor gui, int mouseX, int mouseY) {
-        gui.text(this.font, "Player Inventory", this.inventoryLabelX, this.inventoryLabelY, COL_TEXT, false);
+        gui.pose().pushMatrix();
+        gui.pose().translate((float) this.inventoryLabelX, (float) (this.inventoryLabelY + 1));
+        gui.pose().scale(0.85f, 0.85f);
+        gui.text(this.font, "Player Inventory", 0, 0, COL_TEXT, false);
+        gui.pose().popMatrix();
     }
 
     @Override
@@ -103,8 +107,6 @@ public class FPixelContainerScreen extends ContainerScreen {
         gui.fill(iconX + 1, iconY + 3, iconX + 9, iconY + 4, COL_ICE);
         gui.fill(iconX + 4, iconY + 3, iconX + 6, iconY + 6, COL_ICE);
 
-        gui.text(font, title, iconX + 14, y + 8, COL_TEXT, false);
-
         int usedSlots = 0;
         int limit = Math.min(containerSlotCount, slots.size());
         for (int i = 0; i < limit; i++) {
@@ -113,6 +115,13 @@ public class FPixelContainerScreen extends ContainerScreen {
             }
         }
         String countText = usedSlots + "/" + containerSlotCount + " slots";
+        int countW = (int) Math.ceil(font.width(countText) * 0.8f);
+        int maxTitleW = Math.max(20, (x + w - 10 - countW - 8) - (iconX + 14));
+        String clampedTitle = font.width(title) > maxTitleW
+            ? font.plainSubstrByWidth(title, Math.max(0, maxTitleW - font.width("..."))) + "..."
+            : title;
+        gui.text(font, clampedTitle, iconX + 14, y + 8, COL_TEXT, false);
+
         gui.pose().pushMatrix();
         gui.pose().translate((float) (x + w - 10), (float) (y + 9));
         gui.pose().scale(0.8f, 0.8f);
@@ -143,11 +152,11 @@ public class FPixelContainerScreen extends ContainerScreen {
             gui.fill(sx + 1, sy + 1, sx + 17, sy + 2, hovered ? 0x4457C7FF : COL_SLOT_TOP);
         }
 
-        // Bottom-left device-aware control hints
-        renderControlHints(gui, font, x + 10, topPos + imageHeight + 7);
+        // Bottom-left device-aware control hints (auto-fitted to panel width)
+        renderControlHints(gui, font, x + 10, topPos + imageHeight + 7, w - 20);
     }
 
-    static void renderControlHints(GuiGraphicsExtractor gui, Font font, int x, int y) {
+    static void renderControlHints(GuiGraphicsExtractor gui, Font font, int x, int y, int maxWidth) {
         String mode = FPixelClientRuntime.getInputMode().toLowerCase(Locale.ROOT);
         String selectKey;
         String quickMoveKey;
@@ -171,9 +180,17 @@ public class FPixelContainerScreen extends ContainerScreen {
             splitKey = "RMB";
         }
 
+        int totalW = font.width(selectKey)
+            + font.width(" Select   ")
+            + font.width(quickMoveKey)
+            + font.width(" Quick Move   ")
+            + font.width(splitKey)
+            + font.width(" Split");
+        float scale = Math.min(0.75f, maxWidth / Math.max(1f, (float) totalW));
+
         gui.pose().pushMatrix();
         gui.pose().translate((float) x, (float) y);
-        gui.pose().scale(0.8f, 0.8f);
+        gui.pose().scale(scale, scale);
         int cx = 0;
         cx = drawHint(gui, font, cx, selectKey, " Select   ");
         cx = drawHint(gui, font, cx, quickMoveKey, " Quick Move   ");

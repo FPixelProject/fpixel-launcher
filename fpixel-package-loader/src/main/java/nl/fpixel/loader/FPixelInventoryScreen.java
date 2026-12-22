@@ -41,9 +41,13 @@ public class FPixelInventoryScreen extends InventoryScreen {
         // Dark atmospheric dim behind the inventory frame
         gui.fillGradient(0, 0, this.width, this.height, COL_BACKDROP_TOP, COL_BACKDROP_BOT);
 
-        int x = this.leftPos - FRAME_PAD_X;
+        // When the Recipe Book opens, Minecraft shifts leftPos right by 77px.
+        // Tighten our left padding so the Dark Mode Recipe Book panel sits flush without overlapping our border.
+        boolean recipeOpen = isRecipeBookOpen();
+        int leftPad = recipeOpen ? 2 : FRAME_PAD_X;
+        int x = this.leftPos - leftPad;
         int y = this.topPos - FRAME_PAD_TOP;
-        int w = this.imageWidth + FRAME_PAD_X * 2;
+        int w = this.imageWidth + leftPad + FRAME_PAD_X;
         int h = this.imageHeight + FRAME_PAD_TOP + FRAME_PAD_BOT;
 
         // Outer Default Dark Mode panel with subtle top ice highlight
@@ -51,14 +55,18 @@ public class FPixelInventoryScreen extends InventoryScreen {
         drawOutline(gui, x, y, w, h, COL_PANEL_BORDER);
         gui.fill(x + 1, y + 1, x + w - 1, y + 2, 0x3357C7FF);
 
-        // Header bar icon (2x2 ice grid) + title + divider
+        // Header bar icon (2x2 ice grid) + clamped title + divider
         int iconX = x + 10;
         int iconY = y + 8;
         drawOutline(gui, iconX, iconY, 4, 4, COL_ICE);
         drawOutline(gui, iconX + 5, iconY, 4, 4, COL_ICE);
         drawOutline(gui, iconX, iconY + 5, 4, 4, COL_ICE);
         drawOutline(gui, iconX + 5, iconY + 5, 4, 4, COL_ICE);
-        gui.text(this.font, "Player Inventory & Crafting", iconX + 14, y + 8, COL_TEXT, false);
+        int maxTitleW = Math.max(20, (x + w - 10) - (iconX + 14));
+        String headerTitle = this.font.width("Player Inventory & Crafting") > maxTitleW
+            ? this.font.plainSubstrByWidth("Player Inventory & Crafting", Math.max(0, maxTitleW - this.font.width("..."))) + "..."
+            : "Player Inventory & Crafting";
+        gui.text(this.font, headerTitle, iconX + 14, y + 8, COL_TEXT, false);
         gui.fill(x + 8, y + 21, x + w - 8, y + 22, COL_SUB_BORDER);
 
         // Recessed dark blue-slate player viewport
@@ -96,8 +104,8 @@ public class FPixelInventoryScreen extends InventoryScreen {
             gui.fill(sx + 1, sy + 1, sx + 17, sy + 2, hovered ? 0x4457C7FF : COL_SLOT_TOP);
         }
 
-        // Bottom-left device-aware control hints
-        renderControlHints(gui, x + 10, this.topPos + this.imageHeight + 7);
+        // Bottom-left device-aware control hints (auto-fitted to panel width)
+        renderControlHints(gui, x + 10, this.topPos + this.imageHeight + 7, w - 20);
 
         // Live 3D player model following the mouse inside the dark viewport
         if (this.minecraft != null && this.minecraft.player != null) {
@@ -118,33 +126,47 @@ public class FPixelInventoryScreen extends InventoryScreen {
 
     @Override
     protected void extractLabels(GuiGraphicsExtractor gui, int mouseX, int mouseY) {
-        // "Crafting" label (no "2x2" prefix)
-        gui.text(this.font, "Crafting", 97, 7, COL_TEXT, false);
-
-        // Compact "Offhand" & "Inventory" labels scaled slightly to avoid any overlap with slots
+        // "Crafting" label (no "2x2" prefix), cleanly scaled inside crafting box
         gui.pose().pushMatrix();
-        gui.pose().translate(76f, 55f);
-        gui.pose().scale(0.65f, 0.65f);
+        gui.pose().translate(97f, 7f);
+        gui.pose().scale(0.85f, 0.85f);
+        gui.text(this.font, "Crafting", 0, 0, COL_TEXT, false);
+        gui.pose().popMatrix();
+
+        // "Offhand" centered strictly above the Offhand slot (x=77..93, center=85)
+        float offhandScale = 0.58f;
+        float offhandW = this.font.width("Offhand") * offhandScale;
+        gui.pose().pushMatrix();
+        gui.pose().translate(85f - offhandW / 2f, 54f);
+        gui.pose().scale(offhandScale, offhandScale);
         gui.text(this.font, "Offhand", 0, 0, COL_MUTED, false);
         gui.pose().popMatrix();
 
+        // "Inventory" right-aligned above the main grid so it never overlaps the Boots slot
+        float invScale = 0.75f;
+        int invX = this.imageWidth - 7 - (int) Math.ceil(this.font.width("Inventory") * invScale);
         gui.pose().pushMatrix();
-        gui.pose().translate(8f, 74f);
-        gui.pose().scale(0.8f, 0.8f);
+        gui.pose().translate((float) invX, 74f);
+        gui.pose().scale(invScale, invScale);
         gui.text(this.font, "Inventory", 0, 0, COL_MUTED, false);
         gui.pose().popMatrix();
     }
 
+    private boolean isRecipeBookOpen() {
+        return this.leftPos > (this.width - this.imageWidth) / 2 + 8;
+    }
+
     @Override
     protected boolean hasClickedOutside(double mouseX, double mouseY, int left, int top) {
-        boolean outsideFrame = mouseX < left - FRAME_PAD_X
+        int leftPad = isRecipeBookOpen() ? 2 : FRAME_PAD_X;
+        boolean outsideFrame = mouseX < left - leftPad
             || mouseY < top - FRAME_PAD_TOP
             || mouseX >= left + this.imageWidth + FRAME_PAD_X
             || mouseY >= top + this.imageHeight + FRAME_PAD_BOT;
         return outsideFrame && super.hasClickedOutside(mouseX, mouseY, left, top);
     }
 
-    private void renderControlHints(GuiGraphicsExtractor gui, int x, int y) {
+    private void renderControlHints(GuiGraphicsExtractor gui, int x, int y, int maxWidth) {
         String mode = FPixelClientRuntime.getInputMode().toLowerCase(Locale.ROOT);
         String selectKey;
         String quickMoveKey;
@@ -168,9 +190,17 @@ public class FPixelInventoryScreen extends InventoryScreen {
             splitKey = "RMB";
         }
 
+        int totalW = this.font.width(selectKey)
+            + this.font.width(" Select   ")
+            + this.font.width(quickMoveKey)
+            + this.font.width(" Quick Move   ")
+            + this.font.width(splitKey)
+            + this.font.width(" Split");
+        float scale = Math.min(0.75f, maxWidth / Math.max(1f, (float) totalW));
+
         gui.pose().pushMatrix();
         gui.pose().translate((float) x, (float) y);
-        gui.pose().scale(0.8f, 0.8f);
+        gui.pose().scale(scale, scale);
         int cx = 0;
         cx = drawHint(gui, cx, selectKey, " Select   ");
         cx = drawHint(gui, cx, quickMoveKey, " Quick Move   ");

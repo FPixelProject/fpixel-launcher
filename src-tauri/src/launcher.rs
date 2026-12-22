@@ -19,6 +19,158 @@ const MOJANG_RESOURCES_BASE_URL: &str = "https://resources.download.minecraft.ne
 const AUTHLIB_INJECTOR_VERSION: &str = "1.2.8";
 const AUTHLIB_INJECTOR_URL: &str =
     "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar";
+const VANILLA_TWEAKS_API_URL: &str = "https://vanillatweaks.net/assets/server/zipresourcepacks.php";
+const VANILLA_TWEAKS_BASE_URL: &str = "https://vanillatweaks.net";
+const VANILLA_TWEAKS_ZIP_NAME: &str = "FPixel-VanillaTweaks-26.3.zip";
+const VANILLA_TWEAKS_MARKER: &str = ".fpixel-vt-26.3-applied";
+const VANILLA_TWEAKS_PACKS_JSON: &str = r#"{"gui":["DarkUI","HotbarSlotHighlight","PingColorIndicator","WitherHearts"],"aesthetic":["BetterParticles","HDShieldBanners","WarmGlow","AnimatedCampfireItem","AshlessCampfires","FencierFences","MossCarpetOverhang","SofterWool","GlowierGlow"],"terrain":["BushyLeaves","CircularSunandMoon","HDCelestialGlow","TwinklingStars","ClearerWater","ShorterGrass","ShorterTallGrass","WhiterSnow"],"unobtrusive":["BorderlessGlass","BorderlessStainedGlass","BorderlessTintedGlass","LowerShield","LowerFire","UnobtrusiveRain","UnobtrusiveSnow"],"3d":["3DBookshelves","3DChiseledBookshelves","3DChains","3DLadders","3DRails","3DIronBars","3DDoors","3DLilyPads"],"utility":["DiminishingTools","BrewingGuide","CleanRedstoneDust"]}"#;
+
+#[derive(Debug, Deserialize)]
+struct VanillaTweaksResponse {
+    status: Option<String>,
+    link: Option<String>,
+}
+
+pub fn enable_resource_pack_in_options_txt(existing: &str, pack_id: &str) -> String {
+    let quoted_target = format!("\"{pack_id}\"");
+    let mut found = false;
+    let mut out_lines: Vec<String> = Vec::new();
+
+    for line in existing.lines() {
+        if let Some(rest) = line.strip_prefix("resourcePacks:") {
+            found = true;
+            let trimmed = rest.trim();
+            if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                let mut items: Vec<String> = inner
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !items.iter().any(|i| i == &quoted_target) {
+                    if !items.iter().any(|i| i == "\"vanilla\"") {
+                        items.insert(0, "\"vanilla\"".to_string());
+                    }
+                    items.push(quoted_target.clone());
+                }
+                out_lines.push(format!("resourcePacks:[{}]", items.join(",")));
+            } else {
+                out_lines.push(format!("resourcePacks:[\"vanilla\",{quoted_target}]"));
+            }
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+
+    if !found {
+        out_lines.push(format!("resourcePacks:[\"vanilla\",{quoted_target}]"));
+    }
+
+    let mut result = out_lines.join("\n");
+    if !result.ends_with('\n') {
+        result.push('\n');
+    }
+    result
+}
+
+async fn ensure_default_vanilla_tweaks_pack(
+    client: &reqwest::Client,
+    mc_dir: &Path,
+    instance_dir: &Path,
+) {
+    let cache_dir = mc_dir.join("resourcepacks-cache");
+    let cache_zip = cache_dir.join(VANILLA_TWEAKS_ZIP_NAME);
+    if let Err(err) = tokio::fs::create_dir_all(&cache_dir).await {
+        eprintln!("[launcher] failed creating resourcepacks-cache dir: {err}");
+        return;
+    }
+
+    let has_cached = matches!(std::fs::metadata(&cache_zip), Ok(m) if m.len() > 1024);
+    if !has_cached {
+        let resp = client
+            .post(VANILLA_TWEAKS_API_URL)
+            .form(&[("version", "26.3"), ("packs", VANILLA_TWEAKS_PACKS_JSON)])
+            .send()
+            .await;
+
+        let link = match resp {
+            Ok(r) if r.status().is_success() => match r.json::<VanillaTweaksResponse>().await {
+                Ok(parsed) if parsed.status.as_deref() == Some("success") => parsed.link,
+                Ok(other) => {
+                    eprintln!("[launcher] Vanilla Tweaks API returned unexpected status: {:?}", other.status);
+                    None
+                }
+                Err(err) => {
+                    eprintln!("[launcher] failed parsing Vanilla Tweaks response: {err}");
+                    None
+                }
+            },
+            Ok(r) => {
+                eprintln!("[launcher] Vanilla Tweaks API HTTP error: {}", r.status());
+                None
+            }
+            Err(err) => {
+                eprintln!("[launcher] Vanilla Tweaks unreachable (continuing without pack): {err}");
+                None
+            }
+        };
+
+        let Some(rel_link) = link else {
+            return;
+        };
+        let dl_url = if rel_link.starts_with("http") {
+            rel_link
+        } else {
+            format!("{VANILLA_TWEAKS_BASE_URL}{rel_link}")
+        };
+        match client.get(&dl_url).send().await {
+            Ok(r) if r.status().is_success() => match r.bytes().await {
+                Ok(bytes) if bytes.len() > 1024 => {
+                    let tmp = cache_dir.join(format!("{VANILLA_TWEAKS_ZIP_NAME}.tmp"));
+                    if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+                        let _ = tokio::fs::rename(&tmp, &cache_zip).await;
+                    }
+                }
+                _ => {
+                    eprintln!("[launcher] Vanilla Tweaks download returned empty/invalid zip");
+                    return;
+                }
+            },
+            Ok(r) => {
+                eprintln!("[launcher] Vanilla Tweaks zip HTTP error: {}", r.status());
+                return;
+            }
+            Err(err) => {
+                eprintln!("[launcher] failed downloading Vanilla Tweaks zip: {err}");
+                return;
+            }
+        }
+    }
+
+    let rp_dir = instance_dir.join("resourcepacks");
+    if tokio::fs::create_dir_all(&rp_dir).await.is_err() {
+        return;
+    }
+    let dest_zip = rp_dir.join(VANILLA_TWEAKS_ZIP_NAME);
+    let cache_len = std::fs::metadata(&cache_zip).map(|m| m.len()).unwrap_or(0);
+    let dest_len = std::fs::metadata(&dest_zip).map(|m| m.len()).unwrap_or(0);
+    if cache_len > 0 && cache_len != dest_len {
+        if let Err(err) = tokio::fs::copy(&cache_zip, &dest_zip).await {
+            eprintln!("[launcher] failed copying Vanilla Tweaks pack into instance: {err}");
+            return;
+        }
+    }
+
+    let marker_path = instance_dir.join(VANILLA_TWEAKS_MARKER);
+    if !marker_path.exists() {
+        let options_path = instance_dir.join("options.txt");
+        let existing = tokio::fs::read_to_string(&options_path).await.unwrap_or_default();
+        let pack_id = format!("file/{VANILLA_TWEAKS_ZIP_NAME}");
+        let updated = enable_resource_pack_in_options_txt(&existing, &pack_id);
+        if tokio::fs::write(&options_path, updated).await.is_ok() {
+            let _ = tokio::fs::write(&marker_path, "applied\n").await;
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct JavaInfo {
@@ -1446,6 +1598,21 @@ async fn execute_launch(
         _ => None,
     };
 
+    set_progress(
+        app,
+        state,
+        "launching",
+        "Installing visuals",
+        "Installing FPixel Dark Mode & Vanilla Tweaks...",
+        86,
+        world_name,
+        connect_address,
+        None,
+        None,
+    )
+    .await;
+    ensure_default_vanilla_tweaks_pack(&client, mc_dir, &instance_dir).await;
+
     let loader_jar = install_bundled_package_loader(app, &instance_dir).await;
     let mut extra_jvm_args: Vec<String> = Vec::new();
     let mut ipc_creds: Option<(u16, String)> = None;
@@ -1809,5 +1976,39 @@ mod tests {
         let t = generate_ipc_token();
         assert_eq!(t.len(), 40);
         assert!(t.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn enables_resource_pack_in_options_txt_idempotently() {
+        let pack_id = "file/FPixel-VanillaTweaks-26.3.zip";
+
+        // Empty options.txt
+        let empty = enable_resource_pack_in_options_txt("", pack_id);
+        assert_eq!(
+            empty,
+            "resourcePacks:[\"vanilla\",\"file/FPixel-VanillaTweaks-26.3.zip\"]\n"
+        );
+
+        // Existing vanilla-only options.txt
+        let with_vanilla = enable_resource_pack_in_options_txt(
+            "fov:0.0\nresourcePacks:[\"vanilla\"]\nguiScale:2\n",
+            pack_id,
+        );
+        assert!(with_vanilla.contains("fov:0.0\n"));
+        assert!(with_vanilla.contains("resourcePacks:[\"vanilla\",\"file/FPixel-VanillaTweaks-26.3.zip\"]\n"));
+        assert!(with_vanilla.contains("guiScale:2\n"));
+
+        // Idempotent when already enabled + preserves other user packs
+        let with_user = "resourcePacks:[\"vanilla\",\"file/CustomPack.zip\",\"file/FPixel-VanillaTweaks-26.3.zip\"]\n";
+        let again = enable_resource_pack_in_options_txt(with_user, pack_id);
+        assert_eq!(again, with_user);
+
+        // Appends without removing other user packs
+        let with_other = "resourcePacks:[\"vanilla\",\"file/CustomPack.zip\"]\n";
+        let appended = enable_resource_pack_in_options_txt(with_other, pack_id);
+        assert_eq!(
+            appended,
+            "resourcePacks:[\"vanilla\",\"file/CustomPack.zip\",\"file/FPixel-VanillaTweaks-26.3.zip\"]\n"
+        );
     }
 }
