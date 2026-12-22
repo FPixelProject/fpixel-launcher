@@ -55,6 +55,7 @@ export type LaunchParams = {
   skinUrl?: string
   capeUrl?: string
   skinModel?: 'classic' | 'slim'
+  inputMode?: string
 }
 
 export function isTauriRuntime(): boolean {
@@ -95,6 +96,7 @@ export async function launchMinecraft(params: LaunchParams): Promise<LaunchResul
       skin_url: params.skinUrl || null,
       cape_url: params.capeUrl || null,
       skin_model: params.skinModel || null,
+      input_mode: params.inputMode || null,
     },
   })
 }

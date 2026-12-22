@@ -1,9 +1,11 @@
 package nl.fpixel.loader;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
@@ -18,6 +20,12 @@ public final class FPixelClientHooks {
         FPixelClientRuntime.ensureInitialized();
         if (screen instanceof TitleScreen) {
             return new FPixelTitleScreen();
+        }
+        if (screen instanceof InventoryScreen && !(screen instanceof FPixelInventoryScreen)) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                return new FPixelInventoryScreen(mc.player);
+            }
         }
         return screen;
     }

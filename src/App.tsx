@@ -675,6 +675,7 @@ export default function App() {
         skinUrl: playerSkin.skinUrl,
         capeUrl: playerSkin.capeUrl,
         skinModel: playerSkin.slim ? 'slim' : 'classic',
+        inputMode: device,
       })
       if (result.already_running) {
         notify(
@@ -863,6 +864,7 @@ export default function App() {
         skinUrl: playerSkin.skinUrl,
         capeUrl: playerSkin.capeUrl,
         skinModel: playerSkin.slim ? 'slim' : 'classic',
+        inputMode: device,
       })
       notify(
         launched.already_running

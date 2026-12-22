@@ -21,6 +21,7 @@ public final class FPixelClientRuntime {
     private static String proxyAddress = "fpixel.nl:25565";
     private static String platformApiUrl = "http://fpixel.nl:3000";
     private static String playerRank = "";
+    private static String inputMode = "Keyboard & Mouse";
 
     private FPixelClientRuntime() {}
 
@@ -38,6 +39,10 @@ public final class FPixelClientRuntime {
             platformApiUrl = configuredApi.replaceAll("/+$", "");
         }
         playerRank = System.getProperty("fpixel.rank", "").trim().toUpperCase();
+        String configuredInput = System.getProperty("fpixel.input.mode", "").trim();
+        if (!configuredInput.isEmpty()) {
+            inputMode = configuredInput;
+        }
 
         String ipcPortRaw = System.getProperty("fpixel.ipc.port", "0").trim();
         String ipcToken = System.getProperty("fpixel.ipc.token", "").trim();
@@ -87,5 +92,9 @@ public final class FPixelClientRuntime {
 
     public static String getPlayerRank() {
         return playerRank;
+    }
+
+    public static String getInputMode() {
+        return inputMode;
     }
 }

@@ -110,6 +110,8 @@ pub struct LaunchRequest {
     pub cape_url: Option<String>,
     #[serde(default)]
     pub skin_model: Option<String>,
+    #[serde(default)]
+    pub input_mode: Option<String>,
 }
 
 fn generate_ipc_token() -> String {
@@ -1479,6 +1481,13 @@ async fn execute_launch(
         if let Some(skin_model) = request.skin_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             extra_jvm_args.push(format!("-Dfpixel.skin.model={skin_model}"));
         }
+        let input_mode = request
+            .input_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Keyboard & Mouse");
+        extra_jvm_args.push(format!("-Dfpixel.input.mode={input_mode}"));
     }
 
     let cp_sep = if cfg!(target_os = "windows") { ";" } else { ":" };
