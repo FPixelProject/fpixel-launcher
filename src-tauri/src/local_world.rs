@@ -436,6 +436,40 @@ async fn shutdown_world_process(mut entry: RunningLocalWorld) {
     let _ = tokio::fs::remove_file(Path::new(&entry.world_dir).join("server.pid")).await;
 }
 
+/// Migrate Paper 26.3's per-dimension `world_gen_settings.dat` to vanilla 26.3's root path.
+fn migrate_legacy_world_gen_settings(world_dir: &Path) {
+    let dst = world_dir
+        .join("world")
+        .join("data")
+        .join("minecraft")
+        .join("world_gen_settings.dat");
+    let src = world_dir
+        .join("world")
+        .join("dimensions")
+        .join("minecraft")
+        .join("overworld")
+        .join("data")
+        .join("minecraft")
+        .join("world_gen_settings.dat");
+    if !dst.exists() && src.exists() {
+        if let Some(parent) = dst.parent() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                eprintln!("[local_world] failed creating {}: {err}", parent.display());
+                return;
+            }
+        }
+        match std::fs::copy(&src, &dst) {
+            Ok(_) => eprintln!(
+                "[local_world] migrated world_gen_settings.dat into {}",
+                dst.display()
+            ),
+            Err(err) => eprintln!(
+                "[local_world] failed migrating world_gen_settings.dat: {err}"
+            ),
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn start_local_singleplayer_world(
     app: AppHandle,
@@ -452,7 +486,7 @@ pub async fn start_local_singleplayer_world(
     let mut preopened_tunnel: Option<tunnel::OpenedTunnel> = None;
     let mut tunnel_error: Option<String> = None;
 
-    // Reuse an already-running local Paper subprocess for this world when its Velocity
+    // Reuse an already-running local FPixel server runtime subprocess for this world when its Velocity
     // forwarding mode matches; restart it cleanly if we need to enable forwarding.
     {
         let existing_info = {
@@ -498,7 +532,7 @@ pub async fn start_local_singleplayer_world(
                 .unwrap_or("");
 
             if opened.is_some() && desired_secret != existing_secret.as_str() {
-                // Local Paper was started with a different Velocity forwarding secret (e.g. offline mode);
+                // Local server runtime was started with a different Velocity forwarding secret (e.g. offline mode);
                 // shut it down and fall through to restart with the active tunnel's secret.
                 eprintln!("[local_world] restarting {world_id} to apply Velocity forwarding secret");
                 let removed = local_state.inner.lock().await.remove(&world_id);
@@ -540,6 +574,7 @@ pub async fn start_local_singleplayer_world(
     std::fs::create_dir_all(world_dir.join("mods").join("lua"))
         .map_err(|e| format!("Failed to create local singleplayer directory: {e}"))?;
     cleanup_orphaned_world_process(&world_dir).await;
+    migrate_legacy_world_gen_settings(&world_dir);
     let world_dir_str = world_dir.display().to_string();
 
     // Open outbound reverse WebSocket tunnel to fpixel.nl so invited 1x Guests (and host)
