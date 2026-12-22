@@ -183,8 +183,26 @@ public final class FPixelClientHooks {
             int imageHeight = imageHeightField.getInt(screen);
             Slot hovered = (Slot) hoveredSlotField.get(screen);
 
+            // Dynamic vertical split between workstation area and player inventory
+            int invTopY = imageHeight - 84;
+            int workTop = 14;
+            int workBot = Math.max(workTop + 18, invTopY - 11);
+
+            // Workstation inset backdrop card (keeps animated flames/arrows visible)
+            int cardX = 6;
+            int cardW = imageWidth - 12;
+            gui.fill(cardX, workTop, cardX + cardW, workBot, 0x480A0C12);
+            FPixelContainerScreen.drawOutline(gui, cardX, workTop, cardW, workBot - workTop, 0xFF3A4354);
+            gui.fill(cardX + 1, workTop + 1, cardX + cardW - 1, workTop + 2, 0x2857C7FF);
+
+            // Player Inventory inset backdrop card separated from workstation above
+            int invTop = invTopY - 1;
+            int invBot = imageHeight - 4;
+            gui.fill(cardX, invTop, cardX + cardW, invBot, 0x380A0C12);
+            FPixelContainerScreen.drawOutline(gui, cardX, invTop, cardW, invBot - invTop, 0xFF333B4A);
+
             // Subtle divider between 3x9 player inventory and hotbar
-            gui.fill(6, imageHeight - 27, imageWidth - 6, imageHeight - 26, FPixelContainerScreen.COL_SUB_BORDER);
+            gui.fill(cardX + 1, imageHeight - 27, cardX + cardW - 1, imageHeight - 26, FPixelContainerScreen.COL_SUB_BORDER);
 
             for (Slot slot : screen.getMenu().slots) {
                 if (!slot.isActive()) {
@@ -193,30 +211,30 @@ public final class FPixelClientHooks {
                 int sx = slot.x - 1;
                 int sy = slot.y - 1;
                 boolean isHovered = hovered == slot;
-                gui.fill(sx, sy, sx + 18, sy + 18, isHovered ? 0xFF1A2633 : FPixelContainerScreen.COL_SLOT_BG);
+                gui.fill(sx, sy, sx + 18, sy + 18, isHovered ? 0xFF1A2633 : 0xFF0C0E13);
                 FPixelContainerScreen.drawOutline(
                     gui,
                     sx,
                     sy,
                     18,
                     18,
-                    isHovered ? FPixelContainerScreen.COL_ICE : FPixelContainerScreen.COL_SLOT_BORDER
+                    isHovered ? FPixelContainerScreen.COL_ICE : 0xFF475266
                 );
-                gui.fill(sx + 1, sy + 1, sx + 17, sy + 2, isHovered ? 0x4457C7FF : FPixelContainerScreen.COL_SLOT_TOP);
+                gui.fill(sx + 1, sy + 1, sx + 17, sy + 2, isHovered ? 0x4457C7FF : 0xFF07080C);
             }
         } catch (ReflectiveOperationException ignored) {
         }
     }
 
     /**
-     * Adds a clean ~12px gap between the Recipe Book panel and the Inventory/Block panel.
+     * Adds a clean ~16px gap between the Recipe Book panel and the Inventory/Block panel.
      */
     public static int adjustRecipeBookScreenX(int vanillaLeftPos, RecipeBookComponent<?> component) {
         try {
             ensureRecipeBookFields();
             boolean narrow = rbWidthTooNarrowField.getBoolean(component);
             if (component.isVisible() && !narrow) {
-                return vanillaLeftPos + 12;
+                return vanillaLeftPos + 16;
             }
         } catch (ReflectiveOperationException ignored) {
         }
