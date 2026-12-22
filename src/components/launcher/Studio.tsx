@@ -210,16 +210,33 @@ function Upload({ title, file, onFile }: { title: string; file: string; onFile: 
   )
 }
 
+async function resolveTextureAsDataUrl(url: string): Promise<string> {
+  if (!url) return ''
+  if (url.startsWith('data:')) return url
+  try {
+    const rawBase64 = await urlToRawBase64(url)
+    return `data:image/png;base64,${rawBase64}`
+  } catch {
+    return url
+  }
+}
+
 export function Studio({
   accessToken,
+  cachedSkin,
+  ensureToken,
+  onSkinSaved,
   notify,
   save,
 }: {
   accessToken?: string
+  cachedSkin?: { skinUrl: string; capeUrl: string; slim: boolean }
+  ensureToken?: () => Promise<string>
+  onSkinSaved?: (skin: { skinUrl: string; capeUrl: string; slim: boolean }) => void
   notify: Notify
   save: (look: Look) => void
 }) {
-  const [slim, setSlim] = useState(false)
+  const [slim, setSlim] = useState(Boolean(cachedSkin?.slim))
   const [spin, setSpin] = useState(false)
   const [walk, setWalk] = useState(false)
   const [angle, setAngle] = useState(-12)
@@ -243,29 +260,61 @@ export function Studio({
     if (!accessToken || accessToken === 'dev-offline-preview-token') return
     let active = true
     setLoading(true)
-    platformApi
-      .getMySkin(accessToken)
-      .then((res) => {
+
+    const preloadCached = async () => {
+      if (cachedSkin?.skinUrl) {
+        const resolved = resolveTextureUrl(cachedSkin.skinUrl)
+        const preview = await resolveTextureAsDataUrl(resolved)
+        if (active && preview) {
+          setSlim(cachedSkin.slim)
+          setSkin((prev) => (prev.url ? prev : { name: 'Saved FPixel skin', url: preview }))
+        }
+      }
+      if (cachedSkin?.capeUrl) {
+        const resolved = resolveTextureUrl(cachedSkin.capeUrl)
+        const preview = await resolveTextureAsDataUrl(resolved)
+        if (active && preview) {
+          setCape((prev) => (prev.url ? prev : { name: 'Saved FPixel cape', url: preview }))
+        }
+      }
+    }
+
+    void (async () => {
+      await preloadCached()
+      try {
+        const token = ensureToken ? await ensureToken() : accessToken
+        if (!token || !active) return
+        const res = await platformApi.getMySkin(token)
         if (!active) return
         setSlim(res.skin_model === 'slim')
         const resolvedSkin = resolveTextureUrl(res.skin_url)
         const resolvedCape = resolveTextureUrl(res.cape_url)
         if (resolvedSkin) {
-          setSkin({ name: 'Saved FPixel skin', url: resolvedSkin })
+          const skinPreview = await resolveTextureAsDataUrl(resolvedSkin)
+          if (active) setSkin({ name: 'Saved FPixel skin', url: skinPreview })
         }
         if (resolvedCape) {
-          setCape({ name: 'Saved FPixel cape', url: resolvedCape })
+          const capePreview = await resolveTextureAsDataUrl(resolvedCape)
+          if (active) setCape({ name: 'Saved FPixel cape', url: capePreview })
         }
-      })
-      .catch(() => {
-        // Keep defaults if no skin endpoint is reachable in offline dev
-      })
-      .finally(() => {
+        if (resolvedSkin || resolvedCape) {
+          onSkinSaved?.({
+            skinUrl: resolvedSkin,
+            capeUrl: resolvedCape,
+            slim: res.skin_model === 'slim',
+          })
+        }
+      } catch {
+        // Keep cached preview if API is temporarily unreachable
+      } finally {
         if (active) setLoading(false)
-      })
+      }
+    })()
+
     return () => {
       active = false
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accessToken])
 
   function readFile(f: File | undefined, isSkin: boolean) {
@@ -330,7 +379,8 @@ export function Studio({
         : renderPresetTo64x64PngBase64(preset, slim)
       const capeBase64 = cape.url ? await urlToRawBase64(cape.url) : null
 
-      const res = await platformApi.uploadMySkin(accessToken, {
+      const token = ensureToken ? await ensureToken() : accessToken
+      const res = await platformApi.uploadMySkin(token, {
         skin_png_base64: skinBase64,
         skin_model: slim ? 'slim' : 'classic',
         cape_png_base64: capeBase64,
@@ -339,20 +389,27 @@ export function Studio({
       const resolvedSkin = resolveTextureUrl(res.skin_url)
       const resolvedCape = resolveTextureUrl(res.cape_url)
       if (resolvedSkin) {
-        setSkin({ name: skin.name || 'Saved FPixel skin', url: resolvedSkin })
+        const skinPreview = await resolveTextureAsDataUrl(resolvedSkin)
+        setSkin({ name: skin.name || 'Saved FPixel skin', url: skinPreview })
       }
       if (resolvedCape) {
-        setCape({ name: cape.name || 'Saved FPixel cape', url: resolvedCape })
+        const capePreview = await resolveTextureAsDataUrl(resolvedCape)
+        setCape({ name: cape.name || 'Saved FPixel cape', url: capePreview })
       } else {
         setCape({ name: '', url: '' })
       }
+      onSkinSaved?.({
+        skinUrl: resolvedSkin,
+        capeUrl: resolvedCape,
+        slim: res.skin_model === 'slim',
+      })
       save({
         preset,
         slim: res.skin_model === 'slim',
         skin: resolvedSkin,
         cape: resolvedCape,
       })
-      notify('Skin saved to your FPixel account! Restart Minecraft to see it in-game.')
+      notify('Skin saved to your FPixel account!')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to save skin to your FPixel account.')
     } finally {

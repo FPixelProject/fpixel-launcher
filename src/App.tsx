@@ -47,7 +47,39 @@ import { button, field, primary } from './lib/styles'
 import type { AuthSession, GuestInvite, Look, Notify, PlayMode, Recent, World, WorldRules } from './lib/types'
 
 const RECENT_STORAGE_KEY = 'fpixel-recent-v1'
+const SKIN_CACHE_STORAGE_KEY = 'fpixel-skin-cache-v1'
 const DEFAULT_PROXY_ADDRESS = 'fpixel.nl:25565'
+
+type CachedPlayerSkin = {
+  skinUrl: string
+  capeUrl: string
+  slim: boolean
+}
+
+function loadCachedPlayerSkin(uuid?: string): CachedPlayerSkin {
+  if (!uuid) return { skinUrl: '', capeUrl: '', slim: false }
+  try {
+    const raw = localStorage.getItem(`${SKIN_CACHE_STORAGE_KEY}:${uuid}`)
+    if (!raw) return { skinUrl: '', capeUrl: '', slim: false }
+    const parsed = JSON.parse(raw) as Partial<CachedPlayerSkin>
+    return {
+      skinUrl: typeof parsed.skinUrl === 'string' ? parsed.skinUrl : '',
+      capeUrl: typeof parsed.capeUrl === 'string' ? parsed.capeUrl : '',
+      slim: Boolean(parsed.slim),
+    }
+  } catch {
+    return { skinUrl: '', capeUrl: '', slim: false }
+  }
+}
+
+function saveCachedPlayerSkin(uuid: string | undefined, skin: CachedPlayerSkin): void {
+  if (!uuid) return
+  try {
+    localStorage.setItem(`${SKIN_CACHE_STORAGE_KEY}:${uuid}`, JSON.stringify(skin))
+  } catch {
+    /* ignore storage restrictions */
+  }
+}
 
 function buildMultiplayerServerList(recentEntries: Recent[], fallbackAddress?: string): ServerListEntry[] {
   const trimmedFallback = (fallbackAddress || '').trim()
@@ -134,6 +166,9 @@ export default function App() {
   const [toast, setToast] = useState('')
   const [worlds, setWorlds] = useState(initialWorlds)
   const [, setLook] = useState<Look>({ preset: 0, slim: false, skin: '', cape: '' })
+  const [playerSkin, setPlayerSkin] = useState<CachedPlayerSkin>(() =>
+    loadCachedPlayerSkin(session?.profile.fpixel_uuid),
+  )
   const [binds, setBinds] = useState(keyboardDefaults)
   const [device, setDevice] = useState('Keyboard & Mouse')
   const [friends, setFriends] = useState(false)
@@ -257,37 +292,63 @@ export default function App() {
     if (!session || session.profile.isOfflinePreview) {
       setFriendCounts({ friends: 0, incoming: 0 })
       setGuestInvites({ incoming: [], outgoing: [] })
+      setPlayerSkin({ skinUrl: '', capeUrl: '', slim: false })
       return
     }
+    setPlayerSkin(loadCachedPlayerSkin(session.profile.fpixel_uuid))
     let active = true
-    platformApi
-      .getFriends(session.accessToken)
-      .then((res) => {
-        if (active) {
-          setFriendCounts({ friends: res.friends.length, incoming: res.incoming.length })
-        }
-      })
-      .catch(() => {})
-    platformApi
-      .getCloudWorlds(session.accessToken)
-      .then((res) => {
-        if (active) {
-          setWorlds(res.worlds.map(mapCloudWorldApi))
-        }
-      })
-      .catch(() => {})
-    platformApi
-      .getGuestInvites(session.accessToken)
-      .then((res) => {
-        if (active) {
-          setGuestInvites({ incoming: res.incoming, outgoing: res.outgoing })
-        }
-      })
-      .catch(() => {})
+    void (async () => {
+      const fresh = await ensureFreshSession(session)
+      if (!active) return
+      if (fresh !== session) {
+        setSession(fresh)
+      }
+      const token = fresh.accessToken
+      platformApi
+        .getFriends(token)
+        .then((res) => {
+          if (active) {
+            setFriendCounts({ friends: res.friends.length, incoming: res.incoming.length })
+          }
+        })
+        .catch(() => {})
+      platformApi
+        .getCloudWorlds(token)
+        .then((res) => {
+          if (active) {
+            setWorlds(res.worlds.map(mapCloudWorldApi))
+          }
+        })
+        .catch(() => {})
+      platformApi
+        .getGuestInvites(token)
+        .then((res) => {
+          if (active) {
+            setGuestInvites({ incoming: res.incoming, outgoing: res.outgoing })
+          }
+        })
+        .catch(() => {})
+      platformApi
+        .getMySkin(token)
+        .then((res) => {
+          if (!active) return
+          const nextSkin: CachedPlayerSkin = {
+            skinUrl: (res.skin_url || '').trim(),
+            capeUrl: (res.cape_url || '').trim(),
+            slim: res.skin_model === 'slim',
+          }
+          if (nextSkin.skinUrl || nextSkin.capeUrl) {
+            setPlayerSkin(nextSkin)
+            saveCachedPlayerSkin(fresh.profile.fpixel_uuid, nextSkin)
+          }
+        })
+        .catch(() => {})
+    })()
     return () => {
       active = false
     }
-  }, [session?.accessToken, session?.profile.isOfflinePreview])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.profile.fpixel_uuid, session?.profile.isOfflinePreview])
 
   useEffect(() => {
     let active = true
@@ -610,6 +671,10 @@ export default function App() {
         platformApiUrl: appConfig.platformApiUrl,
         relaunchIfRunning: true,
         serverList: buildMultiplayerServerList(recent, launchConnectAddress),
+        playerRank: user.rank || '',
+        skinUrl: playerSkin.skinUrl,
+        capeUrl: playerSkin.capeUrl,
+        skinModel: playerSkin.slim ? 'slim' : 'classic',
       })
       if (result.already_running) {
         notify(
@@ -794,6 +859,10 @@ export default function App() {
         platformApiUrl: appConfig.platformApiUrl,
         relaunchIfRunning: true,
         serverList: buildMultiplayerServerList(recent, targetAddr),
+        playerRank: user.rank || '',
+        skinUrl: playerSkin.skinUrl,
+        capeUrl: playerSkin.capeUrl,
+        skinModel: playerSkin.slim ? 'slim' : 'classic',
       })
       notify(
         launched.already_running
@@ -960,7 +1029,24 @@ export default function App() {
                 />
               </div>
               <div hidden={page !== 1}>
-                <Studio accessToken={session?.accessToken} notify={notify} save={setLook} />
+                <Studio
+                  accessToken={session?.accessToken}
+                  cachedSkin={playerSkin}
+                  ensureToken={async () => {
+                    if (!session || session.profile.isOfflinePreview) return ''
+                    const fresh = await ensureFreshSession(session)
+                    if (fresh !== session) {
+                      setSession(fresh)
+                    }
+                    return fresh.accessToken
+                  }}
+                  onSkinSaved={(next) => {
+                    setPlayerSkin(next)
+                    saveCachedPlayerSkin(session?.profile.fpixel_uuid, next)
+                  }}
+                  notify={notify}
+                  save={setLook}
+                />
               </div>
               <div hidden={page !== 2}>
                 <Worlds

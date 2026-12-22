@@ -36,7 +36,7 @@ export function loadStoredSession(): AuthSession | null {
     }
     if (parsed.expiresAt && !parsed.profile.isOfflinePreview) {
       const expiresMs = Date.parse(parsed.expiresAt)
-      if (!Number.isNaN(expiresMs) && expiresMs <= Date.now()) {
+      if (!Number.isNaN(expiresMs) && expiresMs <= Date.now() && !parsed.refreshToken) {
         localStorage.removeItem(SESSION_STORAGE_KEY)
         return null
       }

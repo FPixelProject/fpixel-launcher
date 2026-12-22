@@ -51,6 +51,10 @@ export type LaunchParams = {
   platformApiUrl?: string
   relaunchIfRunning?: boolean
   serverList?: ServerListEntry[]
+  playerRank?: string
+  skinUrl?: string
+  capeUrl?: string
+  skinModel?: 'classic' | 'slim'
 }
 
 export function isTauriRuntime(): boolean {
@@ -87,6 +91,10 @@ export async function launchMinecraft(params: LaunchParams): Promise<LaunchResul
       platform_api_url: params.platformApiUrl || null,
       relaunch_if_running: Boolean(params.relaunchIfRunning),
       server_list: params.serverList || [],
+      player_rank: params.playerRank || null,
+      skin_url: params.skinUrl || null,
+      cape_url: params.capeUrl || null,
+      skin_model: params.skinModel || null,
     },
   })
 }
