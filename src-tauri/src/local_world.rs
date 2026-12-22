@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -13,8 +13,9 @@ use tokio::time::{Duration, Instant};
 
 use crate::tunnel::{self, TunnelState};
 
-const PAPER_TARGET_VERSION: &str = "26.3";
-const PAPER_API_URL: &str = "https://fill.papermc.io/v3/projects/paper/versions/26.3/builds";
+const SERVER_TARGET_VERSION: &str = "26.3";
+const MOJANG_MANIFEST_URL: &str =
+    "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const VOID_GENERATOR_SETTINGS: &str = r#"{"biome":"minecraft:the_void","layers":[{"block":"minecraft:air","height":1}],"features":false,"lakes":false,"structure_overrides":[]}"#;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -58,21 +59,30 @@ pub struct LocalWorldState {
 }
 
 #[derive(Debug, Deserialize)]
-struct PaperBuildEntry {
-    #[serde(default)]
-    downloads: HashMap<String, PaperDownload>,
+struct MojangVersionManifest {
+    versions: Vec<MojangVersionSummary>,
 }
 
 #[derive(Debug, Deserialize)]
-struct PaperDownload {
+struct MojangVersionSummary {
+    id: String,
     url: String,
-    #[serde(default)]
-    checksums: Option<PaperChecksums>,
 }
 
 #[derive(Debug, Deserialize)]
-struct PaperChecksums {
-    sha256: Option<String>,
+struct MojangVersionDetail {
+    downloads: MojangServerDownloads,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangServerDownloads {
+    server: MojangServerArtifact,
+}
+
+#[derive(Debug, Deserialize)]
+struct MojangServerArtifact {
+    url: String,
+    sha1: Option<String>,
 }
 
 pub fn render_server_properties(request: &LocalWorldStartRequest, port: u16) -> String {
@@ -137,16 +147,6 @@ pub fn render_server_properties(request: &LocalWorldStartRequest, port: u16) -> 
     lines.join("\n")
 }
 
-pub fn render_paper_global_yml(forwarding_secret: &str) -> String {
-    let secret = forwarding_secret.trim();
-    if secret.is_empty() {
-        return "proxies:\n  velocity:\n    enabled: false\n".to_string();
-    }
-    format!(
-        "proxies:\n  velocity:\n    enabled: true\n    online-mode: true\n    secret: \"{secret}\"\n"
-    )
-}
-
 fn pick_free_local_port() -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("Failed to pick free local TCP port: {e}"))?;
@@ -172,77 +172,151 @@ async fn ensure_java_available() -> Result<(), String> {
     Ok(())
 }
 
-async fn ensure_paper_jar(app_data_dir: &Path) -> Result<PathBuf, String> {
+fn collect_jar_paths(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_jar_paths(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("jar") {
+            out.push(path);
+        }
+    }
+}
+
+fn resolve_server_runtime_agent(app: &AppHandle) -> Result<PathBuf, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("resources").join("fpixel-server-runtime.jar"));
+        candidates.push(res_dir.join("fpixel-server-runtime.jar"));
+    }
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("fpixel-server-runtime.jar"),
+    );
+    for src in candidates {
+        if src.is_file() {
+            return Ok(src);
+        }
+    }
+    Err("Bundled fpixel-server-runtime.jar was not found.".to_string())
+}
+
+async fn ensure_mojang_server_classpath(app_data_dir: &Path) -> Result<String, String> {
     let cache_dir = app_data_dir
         .join("server-cache")
-        .join(format!("paper-{PAPER_TARGET_VERSION}"));
-    std::fs::create_dir_all(&cache_dir)
-        .map_err(|e| format!("Failed to create Paper cache directory: {e}"))?;
-    let jar_path = cache_dir.join("paper.jar");
-    if let Ok(meta) = std::fs::metadata(&jar_path) {
-        if meta.len() > 0 {
-            return Ok(jar_path);
+        .join(format!("fpixel-server-{SERVER_TARGET_VERSION}"));
+    let extracted_dir = cache_dir.join("extracted");
+    std::fs::create_dir_all(&extracted_dir)
+        .map_err(|e| format!("Failed to create FPixel server cache directory: {e}"))?;
+
+    let jar_path = cache_dir.join("mojang-server.jar");
+    let inner_jar = extracted_dir
+        .join("META-INF")
+        .join("versions")
+        .join(SERVER_TARGET_VERSION)
+        .join(format!("server-{SERVER_TARGET_VERSION}.jar"));
+
+    if !matches!(std::fs::metadata(&jar_path), Ok(m) if m.len() > 0) {
+        let client = reqwest::Client::builder()
+            .user_agent("FPixel-v3-Launcher/1.0")
+            .build()
+            .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+
+        let manifest: MojangVersionManifest = client
+            .get(MOJANG_MANIFEST_URL)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch Mojang version manifest: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Mojang manifest returned error: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Mojang manifest JSON: {e}"))?;
+
+        let summary = manifest
+            .versions
+            .into_iter()
+            .find(|v| v.id == SERVER_TARGET_VERSION)
+            .ok_or_else(|| format!("Minecraft {SERVER_TARGET_VERSION} not found in Mojang manifest."))?;
+
+        let detail: MojangVersionDetail = client
+            .get(&summary.url)
+            .send()
+            .await
+            .map_err(|e| format!("Failed fetching Mojang {SERVER_TARGET_VERSION}.json: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Mojang version metadata error: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Mojang version JSON: {e}"))?;
+
+        let bytes = client
+            .get(&detail.downloads.server.url)
+            .send()
+            .await
+            .map_err(|e| format!("Failed downloading Mojang {SERVER_TARGET_VERSION} server.jar: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Mojang server.jar download error: {e}"))?
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed reading Mojang server.jar bytes: {e}"))?;
+
+        if let Some(expected_sha1) = detail
+            .downloads
+            .server
+            .sha1
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+        {
+            let mut hasher = Sha1::new();
+            hasher.update(&bytes);
+            let actual_sha1 = hex::encode(hasher.finalize());
+            if actual_sha1 != expected_sha1 {
+                return Err(format!(
+                    "Mojang server.jar SHA-1 mismatch (expected {expected_sha1}, got {actual_sha1})"
+                ));
+            }
+        }
+
+        let tmp_path = cache_dir.join("mojang-server.jar.tmp");
+        tokio::fs::write(&tmp_path, &bytes)
+            .await
+            .map_err(|e| format!("Failed writing cached mojang-server.jar: {e}"))?;
+        tokio::fs::rename(&tmp_path, &jar_path)
+            .await
+            .map_err(|e| format!("Failed finalizing cached mojang-server.jar: {e}"))?;
+    }
+
+    if !matches!(std::fs::metadata(&inner_jar), Ok(m) if m.len() > 0) {
+        let status = Command::new("jar")
+            .args(["xf"])
+            .arg(&jar_path)
+            .args(["META-INF/versions", "META-INF/libraries"])
+            .current_dir(&extracted_dir)
+            .status()
+            .await
+            .map_err(|e| format!("Failed extracting Mojang server.jar (is JDK jar tool in PATH?): {e}"))?;
+        if !status.success() {
+            return Err("Failed extracting Mojang server.jar contents.".to_string());
         }
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent("FPixel-v3-Launcher/1.0")
-        .build()
-        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+    let mut jars: Vec<PathBuf> = vec![inner_jar];
+    let mut libs: Vec<PathBuf> = Vec::new();
+    collect_jar_paths(&extracted_dir.join("META-INF").join("libraries"), &mut libs);
+    libs.sort();
+    jars.extend(libs);
 
-    let builds: Vec<PaperBuildEntry> = client
-        .get(PAPER_API_URL)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to fetch Paper {PAPER_TARGET_VERSION} metadata: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("Paper API returned an error: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse Paper builds JSON: {e}"))?;
-
-    let download = builds
+    let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+    Ok(jars
         .into_iter()
-        .next()
-        .and_then(|b| b.downloads.into_iter().find(|(k, _)| k == "server:default").map(|(_, v)| v))
-        .ok_or_else(|| format!("Could not resolve Paper {PAPER_TARGET_VERSION} download URL"))?;
-
-    let bytes = client
-        .get(&download.url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed downloading Paper {PAPER_TARGET_VERSION}: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("Paper download returned an error: {e}"))?
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed reading Paper download bytes: {e}"))?;
-
-    if let Some(expected_sha) = download
-        .checksums
-        .and_then(|c| c.sha256)
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-    {
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let actual_sha = hex::encode(hasher.finalize());
-        if actual_sha != expected_sha {
-            return Err(format!(
-                "Paper {PAPER_TARGET_VERSION} SHA-256 mismatch (expected {expected_sha}, got {actual_sha})"
-            ));
-        }
-    }
-
-    let tmp_path = cache_dir.join("paper.jar.tmp");
-    tokio::fs::write(&tmp_path, &bytes)
-        .await
-        .map_err(|e| format!("Failed writing cached paper.jar: {e}"))?;
-    tokio::fs::rename(&tmp_path, &jar_path)
-        .await
-        .map_err(|e| format!("Failed finalizing cached paper.jar: {e}"))?;
-
-    Ok(jar_path)
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(sep))
 }
 
 async fn wait_for_local_tcp(port: u16, child: &mut Child, timeout_secs: u64) -> Result<(), String> {
@@ -250,7 +324,7 @@ async fn wait_for_local_tcp(port: u16, child: &mut Child, timeout_secs: u64) -> 
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!(
-                "Local Paper {PAPER_TARGET_VERSION} exited early while starting (status: {status})."
+                "Local FPixel Server {SERVER_TARGET_VERSION} exited early while starting (status: {status})."
             ));
         }
         if let Ok(Ok(_)) =
@@ -262,7 +336,7 @@ async fn wait_for_local_tcp(port: u16, child: &mut Child, timeout_secs: u64) -> 
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     Err(format!(
-        "Timed out waiting for local Paper {PAPER_TARGET_VERSION} on 127.0.0.1:{port} ({timeout_secs}s)."
+        "Timed out waiting for local FPixel Server {SERVER_TARGET_VERSION} on 127.0.0.1:{port} ({timeout_secs}s)."
     ))
 }
 
@@ -442,7 +516,7 @@ pub async fn start_local_singleplayer_world(
 
                 return Ok(LocalWorldEndpoint {
                     world_id,
-                    container_name: format!("paper-pid-{pid}"),
+                    container_name: format!("fpixel-srv-pid-{pid}"),
                     connect_host: "127.0.0.1".to_string(),
                     connect_port: port,
                     connect_address: format!("127.0.0.1:{port}"),
@@ -459,10 +533,11 @@ pub async fn start_local_singleplayer_world(
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
-    let paper_jar = ensure_paper_jar(&app_data_dir).await?;
+    let runtime_agent = resolve_server_runtime_agent(&app)?;
+    let server_classpath = ensure_mojang_server_classpath(&app_data_dir).await?;
 
     let world_dir = app_data_dir.join("singleplayer-worlds").join(&world_id);
-    std::fs::create_dir_all(world_dir.join("config"))
+    std::fs::create_dir_all(world_dir.join("mods").join("lua"))
         .map_err(|e| format!("Failed to create local singleplayer directory: {e}"))?;
     cleanup_orphaned_world_process(&world_dir).await;
     let world_dir_str = world_dir.display().to_string();
@@ -505,16 +580,22 @@ pub async fn start_local_singleplayer_world(
         render_server_properties(&request, port),
     )
     .map_err(|e| format!("Failed writing server.properties: {e}"))?;
-    std::fs::write(
-        world_dir.join("config").join("paper-global.yml"),
-        render_paper_global_yml(forwarding_secret),
-    )
-    .map_err(|e| format!("Failed writing config/paper-global.yml: {e}"))?;
 
     let mut cmd = Command::new("java");
-    cmd.args(["-Xms512M", "-Xmx1536M", "-jar"])
-        .arg(&paper_jar)
-        .arg("--nogui")
+    cmd.arg(format!("-javaagent:{}", runtime_agent.display()))
+        .arg(format!("-Dfpixel.forwarding.secret={forwarding_secret}"))
+        .arg(format!("-Dfpixel.world.id={world_id}"))
+        .arg(format!("-Dfpixel.lua.dir={}", world_dir.join("mods").join("lua").display()))
+        .args([
+            "-Xms512M",
+            "-Xmx1536M",
+            "-XX:+UseG1GC",
+            "-XX:+ParallelRefProcEnabled",
+            "-XX:MaxGCPauseMillis=100",
+            "-cp",
+        ])
+        .arg(&server_classpath)
+        .args(["net.minecraft.server.Main", "--nogui"])
         .current_dir(&world_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -529,7 +610,7 @@ pub async fn start_local_singleplayer_world(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to launch local Paper {PAPER_TARGET_VERSION} server: {e}"))?;
+        .map_err(|e| format!("Failed to launch local FPixel Server {SERVER_TARGET_VERSION}: {e}"))?;
     let pid = child.id().unwrap_or(0);
     let pid_path = world_dir.join("server.pid");
     if pid > 0 {
@@ -568,7 +649,7 @@ pub async fn start_local_singleplayer_world(
 
     Ok(LocalWorldEndpoint {
         world_id,
-        container_name: format!("paper-pid-{pid}"),
+        container_name: format!("fpixel-srv-pid-{pid}"),
         connect_host: "127.0.0.1".to_string(),
         connect_port: port,
         connect_address: format!("127.0.0.1:{port}"),
@@ -659,13 +740,22 @@ mod tests {
     }
 
     #[test]
-    fn renders_paper_global_yml_with_and_without_secret() {
-        let disabled = render_paper_global_yml("");
-        assert!(disabled.contains("enabled: false"));
-
-        let enabled = render_paper_global_yml("my-secret-123");
-        assert!(enabled.contains("enabled: true"));
-        assert!(enabled.contains("online-mode: true"));
-        assert!(enabled.contains("secret: \"my-secret-123\""));
+    fn renders_void_and_survival_flags_without_paper() {
+        let props = render_server_properties(
+            &LocalWorldStartRequest {
+                world_id: "w-check".to_string(),
+                template_id: Some("survival_base".to_string()),
+                seed: None,
+                gamemode: Some("survival".to_string()),
+                difficulty: Some("normal".to_string()),
+                pvp: Some(true),
+                runtime_image: None,
+                engine_ws_url: None,
+                access_token: None,
+            },
+            25575,
+        );
+        assert!(props.contains("online-mode=false"));
+        assert!(props.contains("enforce-secure-profile=false"));
     }
 }
