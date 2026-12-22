@@ -38,6 +38,7 @@ export function Friends({
   defaultInviteWorldId = '',
   guestInvites,
   onInviteGuest,
+  onInviteToParty,
   onJoinGuestInvite,
   onRevokeGuestInvite,
 }: {
@@ -48,6 +49,7 @@ export function Friends({
   defaultInviteWorldId?: string
   guestInvites?: { incoming: GuestInvite[]; outgoing: GuestInvite[] }
   onInviteGuest?: (worldId: string, friendUuid: string, friendName: string) => Promise<void>
+  onInviteToParty?: (friendUuid: string, friendName: string) => Promise<void>
   onJoinGuestInvite?: (invite: GuestInvite) => void
   onRevokeGuestInvite?: (invite: GuestInvite) => Promise<void>
 }) {
@@ -259,10 +261,26 @@ export function Friends({
                     className="grid gap-1.5 border border-edge bg-slot p-2 text-sm"
                   >
                     <PlayerBadge entry={entry} />
-                    <div className="flex items-center justify-end gap-1.5">
-                      {onInviteGuest && selectedWorldId && (
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {onInviteToParty && (
                         <button
                           className={`${primary} min-h-8! px-2.5! text-xs`}
+                          disabled={busyId === `party-${entry.fpixel_uuid}`}
+                          onClick={async () => {
+                            setBusyId(`party-${entry.fpixel_uuid}`)
+                            try {
+                              await onInviteToParty(entry.fpixel_uuid, formatPlayerName(entry))
+                            } finally {
+                              setBusyId('')
+                            }
+                          }}
+                        >
+                          Invite to Party
+                        </button>
+                      )}
+                      {onInviteGuest && selectedWorldId && (
+                        <button
+                          className={`${button} min-h-8! px-2.5! text-xs text-ice`}
                           disabled={busyId === `inv-${entry.fpixel_uuid}`}
                           onClick={async () => {
                             setBusyId(`inv-${entry.fpixel_uuid}`)

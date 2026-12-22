@@ -8,6 +8,7 @@ import { Studio } from './components/launcher/Studio'
 import { WorldPluginsList } from './components/launcher/WorldPluginsList'
 import { Worlds } from './components/launcher/Worlds'
 import { Friends } from './components/social/Friends'
+import { Party } from './components/social/Party'
 import { ProfileMenu } from './components/social/ProfileMenu'
 import { Icon } from './components/ui/Icon'
 import { Modal } from './components/ui/Modal'
@@ -45,7 +46,18 @@ import {
   playModes,
 } from './lib/data'
 import { button, field, primary } from './lib/styles'
-import type { AuthSession, GuestInvite, Look, Notify, PlayMode, Recent, World, WorldRules } from './lib/types'
+import type {
+  AuthSession,
+  GuestInvite,
+  Look,
+  Notify,
+  PartyIncomingInvite,
+  PartyState,
+  PlayMode,
+  Recent,
+  World,
+  WorldRules,
+} from './lib/types'
 
 const RECENT_STORAGE_KEY = 'fpixel-recent-v1'
 const SKIN_CACHE_STORAGE_KEY = 'fpixel-skin-cache-v1'
@@ -176,6 +188,9 @@ export default function App() {
   const [binds, setBinds] = useState(keyboardDefaults)
   const [device, setDevice] = useState('Keyboard & Mouse')
   const [friends, setFriends] = useState(false)
+  const [partyOpen, setPartyOpen] = useState(false)
+  const [partyState, setPartyState] = useState<PartyState | null>(null)
+  const [incomingPartyInvites, setIncomingPartyInvites] = useState<PartyIncomingInvite[]>([])
   const [inviteWorldId, setInviteWorldId] = useState('')
   const [friendCounts, setFriendCounts] = useState({ friends: 0, incoming: 0 })
   const [guestInvites, setGuestInvites] = useState<{ incoming: GuestInvite[]; outgoing: GuestInvite[] }>({
@@ -323,6 +338,7 @@ export default function App() {
     }
     setPlayerSkin(loadCachedPlayerSkin(session.profile.fpixel_uuid))
     let active = true
+    let socialInterval: number | undefined
     void (async () => {
       const fresh = await ensureFreshSession(session)
       if (!active) return
@@ -330,14 +346,35 @@ export default function App() {
         setSession(fresh)
       }
       const token = fresh.accessToken
-      platformApi
-        .getFriends(token)
-        .then((res) => {
-          if (active) {
-            setFriendCounts({ friends: res.friends.length, incoming: res.incoming.length })
-          }
+      const syncSocial = (tok: string) => {
+        platformApi
+          .getFriends(tok)
+          .then((res) => {
+            if (active) {
+              setFriendCounts({ friends: res.friends.length, incoming: res.incoming.length })
+            }
+          })
+          .catch(() => {})
+        platformApi
+          .getParty(tok)
+          .then((res) => {
+            if (active) {
+              setPartyState(res.party)
+              setIncomingPartyInvites(res.incoming_invites)
+              if (!res.party && res.incoming_invites.length === 0) {
+                setPartyOpen(false)
+              }
+            }
+          })
+          .catch(() => {})
+      }
+      syncSocial(token)
+      socialInterval = window.setInterval(() => {
+        void ensureFreshSession(session).then((refreshed) => {
+          if (!active) return
+          syncSocial(refreshed.accessToken)
         })
-        .catch(() => {})
+      }, 15000)
       platformApi
         .getCloudWorlds(token)
         .then((res) => {
@@ -372,6 +409,9 @@ export default function App() {
     })()
     return () => {
       active = false
+      if (socialInterval !== undefined) {
+        window.clearInterval(socialInterval)
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.profile.fpixel_uuid, session?.profile.isOfflinePreview])
@@ -437,7 +477,108 @@ export default function App() {
     setWorlds([])
     setProfile(false)
     setFriends(false)
+    setPartyOpen(false)
+    setPartyState(null)
+    setIncomingPartyInvites([])
     setChoice(null)
+  }
+
+  async function refreshPartyState(token?: string) {
+    const activeToken = token || session?.accessToken
+    if (!activeToken || activeToken === 'dev-offline-preview-token') return
+    try {
+      const res = await platformApi.getParty(activeToken)
+      setPartyState(res.party)
+      setIncomingPartyInvites(res.incoming_invites)
+      if (!res.party && res.incoming_invites.length === 0) {
+        setPartyOpen(false)
+      }
+    } catch {
+      // Keep current party state on transient network hiccups
+    }
+  }
+
+  async function handleInviteToParty(friendUuid: string, friendName: string) {
+    if (!session || session.profile.isOfflinePreview) return
+    try {
+      const fresh = await ensureFreshSession(session)
+      if (fresh !== session) setSession(fresh)
+      const res = await platformApi.inviteToParty(fresh.accessToken, { target_uuid: friendUuid })
+      setPartyState(res.party)
+      notify(res.already_member ? `${friendName} is already in your party.` : `Invited ${friendName} to your party.`)
+      await refreshPartyState(fresh.accessToken)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to invite friend to party.')
+    }
+  }
+
+  async function handleAcceptPartyInvite(partyId: string) {
+    if (!session || session.profile.isOfflinePreview) return
+    try {
+      const fresh = await ensureFreshSession(session)
+      if (fresh !== session) setSession(fresh)
+      const res = await platformApi.acceptPartyInvite(fresh.accessToken, partyId)
+      setPartyState(res.party)
+      notify('Joined party.')
+      await refreshPartyState(fresh.accessToken)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to join party.')
+    }
+  }
+
+  async function handleDeclinePartyInvite(partyId: string) {
+    if (!session || session.profile.isOfflinePreview) return
+    try {
+      const fresh = await ensureFreshSession(session)
+      if (fresh !== session) setSession(fresh)
+      const res = await platformApi.declinePartyInvite(fresh.accessToken, partyId)
+      setPartyState(res.party)
+      setIncomingPartyInvites(res.incoming_invites)
+      notify('Declined party invite.')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to decline party invite.')
+    }
+  }
+
+  async function handleCancelPartyInvite(partyId: string, targetUuid: string) {
+    if (!session || session.profile.isOfflinePreview) return
+    try {
+      const fresh = await ensureFreshSession(session)
+      if (fresh !== session) setSession(fresh)
+      const res = await platformApi.declinePartyInvite(fresh.accessToken, partyId, targetUuid)
+      setPartyState(res.party)
+      setIncomingPartyInvites(res.incoming_invites)
+      notify('Cancelled party invite.')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to cancel party invite.')
+    }
+  }
+
+  async function handleKickPartyMember(targetUuid: string, name: string) {
+    if (!session || session.profile.isOfflinePreview) return
+    try {
+      const fresh = await ensureFreshSession(session)
+      if (fresh !== session) setSession(fresh)
+      const res = await platformApi.kickPartyMember(fresh.accessToken, targetUuid)
+      setPartyState(res.party)
+      notify(`Removed ${name} from party.`)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to remove party member.')
+    }
+  }
+
+  async function handleLeaveParty() {
+    if (!session || session.profile.isOfflinePreview) return
+    try {
+      const fresh = await ensureFreshSession(session)
+      if (fresh !== session) setSession(fresh)
+      await platformApi.leaveParty(fresh.accessToken)
+      setPartyState(null)
+      setPartyOpen(false)
+      notify('Left party.')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to leave party.')
+    }
   }
 
   if (!session) {
@@ -971,6 +1112,70 @@ export default function App() {
           <span className="hidden sm:inline-flex">
             <Online online={platformOnline} />
           </span>
+          {(partyState !== null || incomingPartyInvites.length > 0) && (
+            <div className="relative">
+              <button
+                className={`${button} ${partyOpen ? 'border-ice text-ice' : ''}`}
+                onClick={() => {
+                  const next = !partyOpen
+                  setPartyOpen(next)
+                  if (next) void refreshPartyState()
+                }}
+                aria-expanded={partyOpen}
+                aria-label="Toggle Party Menu"
+              >
+                <Icon name="people" size={16} className="text-ice" />
+                <span className="hidden xl:inline">Party</span>
+                <span className={`font-mono text-xs ${partyState ? 'text-online' : 'text-muted'}`}>
+                  {partyState ? `${partyState.members.length}/${partyState.max_members}` : '0/8'}
+                </span>
+                {incomingPartyInvites.length > 0 && (
+                  <span
+                    className="border border-[#72532b] bg-[#322719] px-1 font-mono text-[10px] font-bold text-gold"
+                    title={`${incomingPartyInvites.length} incoming party invite(s)`}
+                  >
+                    +{incomingPartyInvites.length}
+                  </span>
+                )}
+                <Icon
+                  name="chevron"
+                  size={14}
+                  className={`text-muted transition-transform ${partyOpen ? 'rotate-180 text-ice' : ''}`}
+                />
+              </button>
+              {partyOpen && (
+                <div className="bevel fixed top-14 right-3 z-40 w-[min(92vw,340px)] bg-[#19191e] p-3 shadow-2xl sm:absolute sm:top-[calc(100%+6px)] sm:right-0">
+                  <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#303039] pb-2">
+                    <h2 className="flex items-center gap-2 text-sm font-bold text-white">
+                      <Icon name="people" size={15} className="text-ice" /> Party
+                    </h2>
+                    <button
+                      type="button"
+                      className={`${button} min-h-7! min-w-7! px-1.5!`}
+                      aria-label="Close party menu"
+                      onClick={() => setPartyOpen(false)}
+                    >
+                      <Icon name="close" size={13} />
+                    </button>
+                  </div>
+                  <Party
+                    currentUserUuid={user.fpixel_uuid}
+                    party={partyState}
+                    incomingInvites={incomingPartyInvites}
+                    onAcceptInvite={handleAcceptPartyInvite}
+                    onDeclineInvite={handleDeclinePartyInvite}
+                    onCancelInvite={handleCancelPartyInvite}
+                    onKickMember={handleKickPartyMember}
+                    onLeaveParty={handleLeaveParty}
+                    onOpenFriends={() => {
+                      setPartyOpen(false)
+                      setFriends(true)
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
           <button className={button} onClick={() => setFriends(true)} aria-label="Open Friends List">
             <Icon name="people" size={16} className="text-ice" />
             <span className="hidden xl:inline">Friends</span>
@@ -1055,14 +1260,18 @@ export default function App() {
             >
               <div hidden={page !== 0}>
                 <Home
-                  user={user}
                   recent={recent}
-                  invited={[]}
+                  party={partyState}
+                  incomingPartyInvites={incomingPartyInvites}
                   singleplayerCount={singleplayerWorlds.length}
                   worldCount={realmWorlds.length}
                   incomingGuestInvites={guestInvites.incoming}
                   launchingWorldName={launchingWorld}
                   openFriends={() => setFriends(true)}
+                  openParty={() => {
+                    setPartyOpen(true)
+                    void refreshPartyState()
+                  }}
                   choose={setChoice}
                   play={play}
                   onJoinGuestInvite={(inv) => void handleJoinGuestInvite(inv)}
@@ -1184,6 +1393,7 @@ export default function App() {
             defaultInviteWorldId={inviteWorldId}
             guestInvites={guestInvites}
             onInviteGuest={handleSendGuestInvite}
+            onInviteToParty={handleInviteToParty}
             onJoinGuestInvite={(inv) => void handleJoinGuestInvite(inv)}
             onRevokeGuestInvite={handleRevokeGuestInvite}
           />

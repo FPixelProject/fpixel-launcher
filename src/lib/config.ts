@@ -547,6 +547,78 @@ export const platformApi = {
     })
   },
 
+  async getParty(accessToken: string): Promise<import('./types').PartyOverview> {
+    return requestPlatformJson('/party', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    })
+  },
+
+  async inviteToParty(
+    accessToken: string,
+    payload: { target_uuid?: string; identifier?: string },
+  ): Promise<{ party: import('./types').PartyState; already_member?: boolean }> {
+    return requestPlatformJson('/party/invite', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  async acceptPartyInvite(
+    accessToken: string,
+    partyId: string,
+  ): Promise<{ party: import('./types').PartyState }> {
+    return requestPlatformJson(`/party/invites/${encodeURIComponent(partyId)}/accept`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
+    })
+  },
+
+  async declinePartyInvite(
+    accessToken: string,
+    partyId: string,
+    targetUuid?: string,
+  ): Promise<import('./types').PartyOverview> {
+    return requestPlatformJson(`/party/invites/${encodeURIComponent(partyId)}/decline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(targetUuid ? { target_uuid: targetUuid } : {}),
+    })
+  },
+
+  async leaveParty(accessToken: string): Promise<{ party: null }> {
+    return requestPlatformJson('/party/leave', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
+    })
+  },
+
+  async kickPartyMember(
+    accessToken: string,
+    targetUuid: string,
+  ): Promise<{ party: import('./types').PartyState }> {
+    return requestPlatformJson('/party/kick', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ target_uuid: targetUuid }),
+    })
+  },
+
   async getMySkin(accessToken: string): Promise<SkinResponse> {
     return requestPlatformJson('/me/skin', {
       method: 'GET',

@@ -1,33 +1,35 @@
 import { appConfig } from '../../lib/config'
 import { games, playModes, timeAgo } from '../../lib/data'
 import { button, panel, primary } from '../../lib/styles'
-import type { AuthProfile, GuestInvite, PlayMode, Recent } from '../../lib/types'
+import type { GuestInvite, PartyIncomingInvite, PartyState, PlayMode, Recent } from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
 import { Icon } from '../ui/Icon'
 import { SceneArt } from '../ui/SceneArt'
 
 export function Home({
-  user,
   recent,
-  invited,
+  party = null,
+  incomingPartyInvites = [],
   singleplayerCount,
   worldCount,
   incomingGuestInvites = [],
   launchingWorldName,
   openFriends,
+  openParty,
   choose,
   play,
   onJoinGuestInvite,
   onDeclineGuestInvite,
 }: {
-  user: AuthProfile
   recent: Recent[]
-  invited: string[]
+  party?: PartyState | null
+  incomingPartyInvites?: PartyIncomingInvite[]
   singleplayerCount: number
   worldCount: number
   incomingGuestInvites?: GuestInvite[]
   launchingWorldName?: string
   openFriends: () => void
+  openParty?: () => void
   choose: (mode: PlayMode) => void
   play: (entry: Recent) => void
   onJoinGuestInvite?: (invite: GuestInvite) => void
@@ -209,31 +211,63 @@ export function Home({
         <section>
           <div className="mb-1 flex items-center justify-between">
             <h2 className="flex items-center gap-2 font-bold">
-              <Icon name="people" size={16} className="text-ice" /> Cross-Play Party
+              <Icon name="people" size={16} className="text-ice" /> Party
             </h2>
             <span className="text-sm text-muted">
-              1/8{invited.length > 0 && ` · ${invited.length} pending`}
+              {party ? `${party.members.length}/${party.max_members}` : '0/8'}
+              {party && party.pending_invites.length > 0 && ` · ${party.pending_invites.length} pending`}
+              {!party && incomingPartyInvites.length > 0 && ` · ${incomingPartyInvites.length} invite`}
             </span>
           </div>
           <div className={`${panel} px-2`}>
-            <div className="flex items-center gap-2 border-b border-[#38383f] py-[3px]">
-              <Avatar index={0} size={23} />
-              <div className="min-w-0 flex-1 truncate text-sm font-bold">
-                {user.username}
-                <span className="ml-1.5 text-gold" aria-label="Party leader">
-                  ◆
-                </span>
+            {party ? (
+              <>
+                {party.members.map((m, i) => (
+                  <div key={m.fpixel_uuid} className="flex items-center gap-2 border-b border-[#38383f] py-[3px]">
+                    <Avatar index={i} size={23} />
+                    <div className="min-w-0 flex-1 truncate text-sm font-bold">
+                      {m.username || `${m.fpixel_uuid.slice(0, 8)}...`}
+                      {!m.migrated && ' (Old)'}
+                      {m.is_leader && (
+                        <span className="ml-1.5 text-gold" aria-label="Party leader">
+                          ◆
+                        </span>
+                      )}
+                    </div>
+                    {m.rank_id && (
+                      <span className="border border-[#43434e] bg-slot px-1.5 py-0.5 font-mono text-[10px] text-gold">
+                        {m.rank_id.toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                ))}
+                <button
+                  className={`${button} w-full border-transparent! bg-transparent!`}
+                  onClick={openParty || openFriends}
+                >
+                  <Icon name="people" size={16} className="text-ice" /> Open Party Menu
+                </button>
+              </>
+            ) : incomingPartyInvites.length > 0 ? (
+              <div className="py-2 text-center">
+                <p className="mb-1.5 text-xs text-gold">
+                  {incomingPartyInvites.length} incoming party invite{incomingPartyInvites.length === 1 ? '' : 's'}
+                </p>
+                <button className={`${primary} min-h-9! w-full text-xs`} onClick={openParty || openFriends}>
+                  View Party Invite
+                </button>
               </div>
-              <span className="border border-[#43434e] bg-slot px-1.5 py-0.5 font-mono text-xs text-[#46d4dc]">
-                PC
-              </span>
-              <span role="img" aria-label="Keyboard and mouse">
-                <Icon name="keyboard" size={16} className="text-muted" />
-              </span>
-            </div>
-            <button className={`${button} w-full border-transparent! bg-transparent!`} onClick={openFriends}>
-              <Icon name="plus" size={16} className="text-ice" /> Invite Player
-            </button>
+            ) : (
+              <div className="py-2 text-center">
+                <div className="mb-1.5 flex items-center justify-center gap-2 text-sm text-muted">
+                  <Avatar index={0} size={20} />
+                  <span>No active party</span>
+                </div>
+                <button className={`${button} w-full border-transparent! bg-transparent!`} onClick={openFriends}>
+                  <Icon name="plus" size={16} className="text-ice" /> Invite Friend
+                </button>
+              </div>
+            )}
           </div>
         </section>
       </div>

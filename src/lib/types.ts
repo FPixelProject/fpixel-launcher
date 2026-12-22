@@ -132,6 +132,49 @@ export type FriendsResponse = {
   outgoing: FriendEntry[]
 }
 
+export type PartyMember = {
+  fpixel_uuid: string
+  username: string | null
+  rank_id: string | null
+  rank_weight: number | null
+  migrated: boolean
+  is_leader: boolean
+}
+
+export type PartyInviteEntry = {
+  fpixel_uuid: string
+  username: string | null
+  rank_id: string | null
+  rank_weight: number | null
+  migrated: boolean
+}
+
+export type PartyState = {
+  party_id: string
+  leader_uuid: string
+  max_members: number
+  members: PartyMember[]
+  pending_invites: PartyInviteEntry[]
+  created_at: string
+  updated_at: string
+}
+
+export type PartyIncomingInvite = {
+  party_id: string
+  leader_uuid: string
+  leader_username: string | null
+  leader_rank_id: string | null
+  leader_migrated: boolean
+  member_count: number
+  max_members: number
+  updated_at: string
+}
+
+export type PartyOverview = {
+  party: PartyState | null
+  incoming_invites: PartyIncomingInvite[]
+}
+
 export type StagedArena = {
   name: string
   game: string
