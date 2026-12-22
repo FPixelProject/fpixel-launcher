@@ -114,6 +114,15 @@ export type MinigameMap = {
   updated_at: string
 }
 
+export type PlayerPresence = {
+  online: boolean
+  status: 'offline' | 'online' | 'in_game'
+  activity_kind: 'launcher' | 'singleplayer' | 'realm' | 'minigame' | null
+  activity_label: string | null
+  world_id: string | null
+  updated_at: string | null
+}
+
 export type FriendEntry = {
   id: string
   fpixel_uuid: string
@@ -122,6 +131,7 @@ export type FriendEntry = {
   rank_weight: number | null
   migrated: boolean
   status: 'pending' | 'accepted' | 'declined'
+  presence?: PlayerPresence
   created_at: string
   updated_at: string
 }
@@ -139,6 +149,7 @@ export type PartyMember = {
   rank_weight: number | null
   migrated: boolean
   is_leader: boolean
+  presence?: PlayerPresence
 }
 
 export type PartyInviteEntry = {

@@ -619,6 +619,33 @@ export const platformApi = {
     })
   },
 
+  async updatePresence(
+    accessToken: string,
+    payload: {
+      status: 'online' | 'in_game' | 'offline'
+      activity_kind: 'launcher' | 'singleplayer' | 'realm' | 'minigame'
+      activity_label?: string | null
+      world_id?: string | null
+    },
+  ): Promise<{ presence: import('./types').PlayerPresence }> {
+    return requestPlatformJson('/me/presence', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  async clearPresence(accessToken: string): Promise<{ ok: boolean }> {
+    return requestPlatformJson('/me/presence', {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    })
+  },
+
   async getMySkin(accessToken: string): Promise<SkinResponse> {
     return requestPlatformJson('/me/skin', {
       method: 'GET',

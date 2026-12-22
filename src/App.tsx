@@ -191,7 +191,10 @@ export default function App() {
   const [partyOpen, setPartyOpen] = useState(false)
   const [partyState, setPartyState] = useState<PartyState | null>(null)
   const [incomingPartyInvites, setIncomingPartyInvites] = useState<PartyIncomingInvite[]>([])
-  const [inviteWorldId, setInviteWorldId] = useState('')
+  const [activeSessionWorld, setActiveSessionWorld] = useState<World | null>(null)
+  const activeSessionWorldRef = useRef<World | null>(null)
+  activeSessionWorldRef.current = activeSessionWorld
+  const [, setInviteWorldId] = useState('')
   const [friendCounts, setFriendCounts] = useState({ friends: 0, incoming: 0 })
   const [guestInvites, setGuestInvites] = useState<{ incoming: GuestInvite[]; outgoing: GuestInvite[] }>({
     incoming: [],
@@ -279,6 +282,7 @@ export default function App() {
     let unlisten: (() => void) | null = null
     void listenMinecraftExited((payload) => {
       setLaunchingWorld('')
+      setActiveSessionWorld(null)
       if (payload.crashed) {
         setCrashReport(payload)
         notify('Minecraft crashed unexpectedly.')
@@ -346,7 +350,29 @@ export default function App() {
         setSession(fresh)
       }
       const token = fresh.accessToken
+      const reportPresence = (tok: string) => {
+        const current = activeSessionWorldRef.current
+        if (current) {
+          platformApi
+            .updatePresence(tok, {
+              status: 'in_game',
+              activity_kind: current.worldKind === 'singleplayer' ? 'singleplayer' : 'realm',
+              activity_label: current.name,
+              world_id: current.worldId || null,
+            })
+            .catch(() => {})
+        } else {
+          platformApi
+            .updatePresence(tok, {
+              status: 'online',
+              activity_kind: 'launcher',
+              activity_label: 'In Launcher',
+            })
+            .catch(() => {})
+        }
+      }
       const syncSocial = (tok: string) => {
+        reportPresence(tok)
         platformApi
           .getFriends(tok)
           .then((res) => {
@@ -471,7 +497,32 @@ export default function App() {
     return () => window.removeEventListener('keydown', shortcut)
   }, [binds, profile, session])
 
+  useEffect(() => {
+    if (!session || session.profile.isOfflinePreview) return
+    const current = activeSessionWorld
+    void ensureFreshSession(session).then((fresh) => {
+      platformApi
+        .updatePresence(fresh.accessToken, current
+          ? {
+              status: 'in_game',
+              activity_kind: current.worldKind === 'singleplayer' ? 'singleplayer' : 'realm',
+              activity_label: current.name,
+              world_id: current.worldId || null,
+            }
+          : {
+              status: 'online',
+              activity_kind: 'launcher',
+              activity_label: 'In Launcher',
+            })
+        .catch(() => {})
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSessionWorld?.worldId, activeSessionWorld?.name, session?.profile.fpixel_uuid, session?.profile.isOfflinePreview])
+
   function handleLogout() {
+    if (session && !session.profile.isOfflinePreview) {
+      void platformApi.clearPresence(session.accessToken).catch(() => {})
+    }
     clearStoredSession()
     setSession(null)
     setWorlds([])
@@ -480,6 +531,7 @@ export default function App() {
     setPartyOpen(false)
     setPartyState(null)
     setIncomingPartyInvites([])
+    setActiveSessionWorld(null)
     setChoice(null)
   }
 
@@ -822,6 +874,7 @@ export default function App() {
         connect_address: proxyAddress || connectAddress || '',
       })
       setLaunchingWorld('')
+      setActiveSessionWorld(target)
       notify(`Switched in-game to ${target.name} via FPixel Proxy — no restart needed!`)
       return
     }
@@ -858,10 +911,12 @@ export default function App() {
         inputMode: device,
       })
       if (result.already_running) {
+        setActiveSessionWorld(target)
         notify(
           `Minecraft is already running (PID ${result.pid}). Use /world in-game to switch to ${target.name}.`,
         )
       } else {
+        setActiveSessionWorld(target)
         notify(`Minecraft ${result.version_id} launched (PID ${result.pid}) → ${result.connect_address}`)
       }
     } catch (err) {
@@ -1014,6 +1069,7 @@ export default function App() {
           connect_address: res.proxy_address || res.world.connect_address || '',
         })
         setLaunchingWorld('')
+        setActiveSessionWorld(mapCloudWorldApi(res.world))
         notify(`Tunneled into ${invite.world_name} as 1× Guest — no restart needed!`)
         return
       }
@@ -1046,6 +1102,7 @@ export default function App() {
         skinModel: playerSkin.slim ? 'slim' : 'classic',
         inputMode: device,
       })
+      setActiveSessionWorld(mapCloudWorldApi(res.world))
       notify(
         launched.already_running
           ? `Minecraft is already running (PID ${launched.pid}). Use /world in-game to join ${invite.world_name}.`
@@ -1084,7 +1141,6 @@ export default function App() {
 
   const realmWorlds = worlds.filter((w) => w.worldKind !== 'singleplayer')
   const singleplayerWorlds = worlds.filter((w) => w.worldKind === 'singleplayer')
-  const ownedWorlds = worlds.filter((w) => w.owner?.fpixel_uuid === user.fpixel_uuid && Boolean(w.worldId))
 
   const playChoices: Array<{ worldId?: string; name: string; art: number; detail: string }> =
     choice === 'Minigames'
@@ -1389,8 +1445,8 @@ export default function App() {
             accessToken={session?.accessToken}
             notify={notify}
             onCountsChange={handleFriendCountsChange}
-            inviteableWorlds={ownedWorlds}
-            defaultInviteWorldId={inviteWorldId}
+            party={partyState}
+            activeWorld={activeSessionWorld}
             guestInvites={guestInvites}
             onInviteGuest={handleSendGuestInvite}
             onInviteToParty={handleInviteToParty}

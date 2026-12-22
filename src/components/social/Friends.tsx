@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { platformApi } from '../../lib/config'
 import { button, field, primary } from '../../lib/styles'
-import type { FriendEntry, GuestInvite, Notify, World } from '../../lib/types'
+import type { FriendEntry, GuestInvite, Notify, PartyState, World } from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
 import { Icon } from '../ui/Icon'
 
@@ -10,10 +10,37 @@ function formatPlayerName(entry: FriendEntry): string {
   return entry.migrated ? base : `${base} (Old)`
 }
 
-function PlayerBadge({ entry }: { entry: FriendEntry }) {
+function PresenceLine({ entry }: { entry: FriendEntry }) {
+  const presence = entry.presence
+  if (presence?.online && presence.status === 'in_game') {
+    const label = presence.activity_label || 'In Game'
+    return (
+      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-ice">
+        <span className="size-1.5 shrink-0 bg-online" />
+        <span className="truncate">Playing {label}</span>
+      </div>
+    )
+  }
+  if (presence?.online) {
+    return (
+      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#9bd6bd]">
+        <span className="size-1.5 shrink-0 bg-online" />
+        <span className="truncate">Online · In Launcher</span>
+      </div>
+    )
+  }
+  return (
+    <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
+      <span className="size-1.5 shrink-0 bg-[#525663]" />
+      <span>Offline</span>
+    </div>
+  )
+}
+
+function PlayerBadge({ entry, showPresence = false }: { entry: FriendEntry; showPresence?: boolean }) {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2">
-      <Avatar index={0} size={26} />
+      <Avatar index={0} size={28} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <span className="truncate font-bold text-white" title={entry.fpixel_uuid}>
@@ -25,6 +52,7 @@ function PlayerBadge({ entry }: { entry: FriendEntry }) {
             </span>
           )}
         </div>
+        {showPresence && <PresenceLine entry={entry} />}
       </div>
     </div>
   )
@@ -34,8 +62,8 @@ export function Friends({
   accessToken,
   notify,
   onCountsChange,
-  inviteableWorlds = [],
-  defaultInviteWorldId = '',
+  party = null,
+  activeWorld = null,
   guestInvites,
   onInviteGuest,
   onInviteToParty,
@@ -45,8 +73,8 @@ export function Friends({
   accessToken?: string
   notify: Notify
   onCountsChange?: (counts: { friends: number; incoming: number }) => void
-  inviteableWorlds?: World[]
-  defaultInviteWorldId?: string
+  party?: PartyState | null
+  activeWorld?: World | null
   guestInvites?: { incoming: GuestInvite[]; outgoing: GuestInvite[] }
   onInviteGuest?: (worldId: string, friendUuid: string, friendName: string) => Promise<void>
   onInviteToParty?: (friendUuid: string, friendName: string) => Promise<void>
@@ -56,18 +84,9 @@ export function Friends({
   const [friends, setFriends] = useState<FriendEntry[]>([])
   const [incoming, setIncoming] = useState<FriendEntry[]>([])
   const [outgoing, setOutgoing] = useState<FriendEntry[]>([])
-  const [selectedWorldId, setSelectedWorldId] = useState(defaultInviteWorldId)
   const [loading, setLoading] = useState(false)
   const [busyId, setBusyId] = useState('')
   const [submitting, setSubmitting] = useState(false)
-
-  useEffect(() => {
-    if (defaultInviteWorldId) {
-      setSelectedWorldId(defaultInviteWorldId)
-    } else if (!selectedWorldId && inviteableWorlds[0]?.worldId) {
-      setSelectedWorldId(inviteableWorlds[0].worldId)
-    }
-  }, [defaultInviteWorldId, inviteableWorlds, selectedWorldId])
 
   const isLiveToken = Boolean(accessToken && accessToken !== 'dev-offline-preview-token')
   const notifyRef = useRef(notify)
@@ -237,73 +256,103 @@ export function Friends({
               <span className={`size-2 ${friends.length > 0 ? 'bg-online' : 'bg-muted'}`} />
               Friends <span className="font-mono text-xs text-muted">{friends.length}</span>
             </h3>
-            {inviteableWorlds.length > 0 && onInviteGuest && friends.length > 0 && (
-              <label className="mb-2 grid gap-1 text-xs text-muted">
-                <span>1× Guest Tunnel World</span>
-                <select
-                  className={`${field} min-h-9! text-xs`}
-                  value={selectedWorldId}
-                  onChange={(e) => setSelectedWorldId(e.target.value)}
-                >
-                  {inviteableWorlds.map((w) => (
-                    <option key={w.worldId} value={w.worldId}>
-                      {w.name} ({w.worldKind === 'singleplayer' ? 'Solo' : 'Realm'})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
             {friends.length > 0 ? (
               <ul className="grid gap-1.5">
-                {friends.map((entry) => (
-                  <li
-                    key={entry.fpixel_uuid}
-                    className="grid gap-1.5 border border-edge bg-slot p-2 text-sm"
-                  >
-                    <PlayerBadge entry={entry} />
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      {onInviteToParty && (
+                {friends.map((entry) => {
+                  const inParty = Boolean(
+                    party?.members.some((m) => m.fpixel_uuid === entry.fpixel_uuid),
+                  )
+                  const partyInvitePending = Boolean(
+                    party?.pending_invites.some((inv) => inv.fpixel_uuid === entry.fpixel_uuid),
+                  )
+                  const activeWorldId = activeWorld?.worldId || ''
+                  const worldInvitePending = Boolean(
+                    activeWorldId &&
+                      guestInvites?.outgoing.some(
+                        (inv) =>
+                          inv.world_id === activeWorldId &&
+                          inv.guest_fpixel_uuid === entry.fpixel_uuid &&
+                          inv.status === 'pending',
+                      ),
+                  )
+                  return (
+                    <li
+                      key={entry.fpixel_uuid}
+                      className="grid gap-2 border border-edge bg-slot p-2.5 text-sm"
+                    >
+                      <PlayerBadge entry={entry} showPresence />
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        {onInviteToParty && (
+                          inParty ? (
+                            <span className="inline-flex min-h-8 items-center border border-[#2c483e] bg-[#172722] px-2.5 font-mono text-xs font-semibold text-online">
+                              In Party
+                            </span>
+                          ) : partyInvitePending ? (
+                            <button
+                              type="button"
+                              className={`${button} min-h-8! px-2.5! text-xs`}
+                              disabled
+                            >
+                              Party Invite Pending
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className={`${primary} min-h-8! px-2.5! text-xs`}
+                              disabled={busyId === `party-${entry.fpixel_uuid}`}
+                              onClick={async () => {
+                                setBusyId(`party-${entry.fpixel_uuid}`)
+                                try {
+                                  await onInviteToParty(entry.fpixel_uuid, formatPlayerName(entry))
+                                } finally {
+                                  setBusyId('')
+                                }
+                              }}
+                            >
+                              Invite to Party
+                            </button>
+                          )
+                        )}
+                        {onInviteGuest && activeWorldId && (
+                          worldInvitePending ? (
+                            <button
+                              type="button"
+                              className={`${button} min-h-8! px-2.5! text-xs`}
+                              disabled
+                            >
+                              World Invite Pending
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className={`${button} min-h-8! px-2.5! text-xs text-ice`}
+                              title={`Invite to ${activeWorld?.name || 'current world'}`}
+                              disabled={busyId === `inv-${entry.fpixel_uuid}`}
+                              onClick={async () => {
+                                setBusyId(`inv-${entry.fpixel_uuid}`)
+                                try {
+                                  await onInviteGuest(activeWorldId, entry.fpixel_uuid, formatPlayerName(entry))
+                                } finally {
+                                  setBusyId('')
+                                }
+                              }}
+                            >
+                              Invite to World
+                            </button>
+                          )
+                        )}
                         <button
-                          className={`${primary} min-h-8! px-2.5! text-xs`}
-                          disabled={busyId === `party-${entry.fpixel_uuid}`}
-                          onClick={async () => {
-                            setBusyId(`party-${entry.fpixel_uuid}`)
-                            try {
-                              await onInviteToParty(entry.fpixel_uuid, formatPlayerName(entry))
-                            } finally {
-                              setBusyId('')
-                            }
-                          }}
+                          type="button"
+                          className={`${button} min-h-8! shrink-0 px-2.5! text-xs hover:text-[#ffb5b8]`}
+                          disabled={busyId === entry.fpixel_uuid}
+                          onClick={() => void handleRemove(entry)}
                         >
-                          Invite to Party
+                          Remove
                         </button>
-                      )}
-                      {onInviteGuest && selectedWorldId && (
-                        <button
-                          className={`${button} min-h-8! px-2.5! text-xs text-ice`}
-                          disabled={busyId === `inv-${entry.fpixel_uuid}`}
-                          onClick={async () => {
-                            setBusyId(`inv-${entry.fpixel_uuid}`)
-                            try {
-                              await onInviteGuest(selectedWorldId, entry.fpixel_uuid, formatPlayerName(entry))
-                            } finally {
-                              setBusyId('')
-                            }
-                          }}
-                        >
-                          Invite 1× Guest
-                        </button>
-                      )}
-                      <button
-                        className={`${button} min-h-8! shrink-0 px-2.5! text-xs hover:text-[#ffb5b8]`}
-                        disabled={busyId === entry.fpixel_uuid}
-                        onClick={() => void handleRemove(entry)}
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </li>
-                ))}
+                      </div>
+                    </li>
+                  )
+                })}
               </ul>
             ) : (
               <p className="recess bg-slot p-3 text-sm text-muted">No friends yet.</p>
@@ -311,18 +360,15 @@ export function Friends({
           </section>
 
           {guestInvites && (guestInvites.incoming.length > 0 || guestInvites.outgoing.length > 0) && (
-            <section aria-label="Guest Tunnel Invites" className="grid gap-2">
+            <section aria-label="World Invites" className="grid gap-2">
               <h3 className="flex items-center gap-2 font-bold">
                 <span className="size-2 bg-ice" />
-                1× Guest Tunnel Invites
+                World Invites
               </h3>
               {guestInvites.incoming.map((inv) => (
                 <div key={inv.invite_id} className="recess grid gap-2 bg-[#132635] p-2.5 text-xs">
                   <div>
-                    <span className="mr-1.5 border border-ice/50 bg-[#0d2533] px-1 py-0.5 font-mono text-[10px] font-bold text-ice">
-                      1× GUEST
-                    </span>
-                    <strong className="text-white">{inv.host_username || 'Friend'}</strong> →{' '}
+                    <strong className="text-white">{inv.host_username || 'Friend'}</strong> invited you to{' '}
                     <strong className="text-ice">{inv.world_name}</strong>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
@@ -330,7 +376,7 @@ export function Friends({
                       className={`${primary} min-h-8! text-xs`}
                       onClick={() => onJoinGuestInvite?.(inv)}
                     >
-                      Join via Tunnel
+                      Join World
                     </button>
                     <button
                       className={`${button} min-h-8! text-xs`}
@@ -347,9 +393,6 @@ export function Friends({
                   className="flex items-center justify-between gap-2 border border-edge bg-slot p-2 text-xs"
                 >
                   <div className="min-w-0 truncate">
-                    <span className="mr-1.5 border border-ice/50 bg-[#0d2533] px-1 py-0.5 font-mono text-[10px] font-bold text-ice">
-                      1× GUEST
-                    </span>
                     <strong className="text-white">{inv.guest_username || 'Friend'}</strong> → {inv.world_name}
                   </div>
                   <button
