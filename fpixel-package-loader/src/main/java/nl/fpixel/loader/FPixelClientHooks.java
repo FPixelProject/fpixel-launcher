@@ -5,7 +5,9 @@ import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.inventory.ContainerScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.gui.screens.inventory.ShulkerBoxScreen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
@@ -21,10 +23,16 @@ public final class FPixelClientHooks {
         if (screen instanceof TitleScreen) {
             return new FPixelTitleScreen();
         }
-        if (screen instanceof InventoryScreen && !(screen instanceof FPixelInventoryScreen)) {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc.player != null) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null) {
+            if (screen instanceof InventoryScreen && !(screen instanceof FPixelInventoryScreen)) {
                 return new FPixelInventoryScreen(mc.player);
+            }
+            if (screen instanceof ContainerScreen cs && !(screen instanceof FPixelContainerScreen)) {
+                return new FPixelContainerScreen(cs.getMenu(), mc.player.getInventory(), cs.getTitle());
+            }
+            if (screen instanceof ShulkerBoxScreen sb && !(screen instanceof FPixelShulkerBoxScreen)) {
+                return new FPixelShulkerBoxScreen(sb.getMenu(), mc.player.getInventory(), sb.getTitle());
             }
         }
         return screen;
