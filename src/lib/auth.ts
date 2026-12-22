@@ -1,4 +1,4 @@
-import { platformApi, type ProfileSummaryResponse } from './config'
+import { platformApi, PlatformApiError, type ProfileSummaryResponse } from './config'
 import type { AuthProfile, AuthSession } from './types'
 
 const SESSION_STORAGE_KEY = 'fpixel-auth-session-v1'
@@ -159,7 +159,90 @@ export async function ensureFreshSession(session: AuthSession, force = false): P
     }
     saveStoredSession(next)
     return next
-  } catch {
+  } catch (err) {
+    if (err instanceof PlatformApiError && (err.statusCode === 401 || err.statusCode === 403)) {
+      clearStoredSession()
+    }
     return session
+  }
+}
+
+export async function verifyStoredSession(session: AuthSession): Promise<AuthSession | null> {
+  if (session.profile.isOfflinePreview) {
+    return session
+  }
+  let current = session
+  const needsRefresh =
+    !current.expiresAt ||
+    (() => {
+      const expiresMs = Date.parse(current.expiresAt)
+      return Number.isNaN(expiresMs) || expiresMs - Date.now() <= 60_000
+    })()
+
+  if (needsRefresh) {
+    if (!current.refreshToken) {
+      clearStoredSession()
+      return null
+    }
+    try {
+      const refreshed = await platformApi.refresh(current.refreshToken)
+      current = {
+        ...current,
+        accessToken: refreshed.session.access_token,
+        refreshToken: refreshed.refresh_token,
+        expiresAt: refreshed.session.expires_at,
+      }
+      saveStoredSession(current)
+    } catch (err) {
+      if (err instanceof PlatformApiError && (err.statusCode === 401 || err.statusCode === 403)) {
+        clearStoredSession()
+        return null
+      }
+      if (err instanceof PlatformApiError && err.code === 'NETWORK_UNREACHABLE') {
+        const expiresMs = current.expiresAt ? Date.parse(current.expiresAt) : NaN
+        return !Number.isNaN(expiresMs) && expiresMs > Date.now() ? current : null
+      }
+      clearStoredSession()
+      return null
+    }
+  }
+
+  try {
+    const remote = await platformApi.getProfile(current.accessToken)
+    const verified: AuthSession = {
+      ...current,
+      profile: mergeProfile(current.profile, remote),
+    }
+    saveStoredSession(verified)
+    return verified
+  } catch (err) {
+    if (err instanceof PlatformApiError && (err.statusCode === 401 || err.statusCode === 403)) {
+      if (!current.refreshToken) {
+        clearStoredSession()
+        return null
+      }
+      try {
+        const refreshed = await platformApi.refresh(current.refreshToken)
+        const remote = await platformApi.getProfile(refreshed.session.access_token)
+        const verified: AuthSession = {
+          ...current,
+          profile: mergeProfile(current.profile, remote),
+          accessToken: refreshed.session.access_token,
+          refreshToken: refreshed.refresh_token,
+          expiresAt: refreshed.session.expires_at,
+        }
+        saveStoredSession(verified)
+        return verified
+      } catch {
+        clearStoredSession()
+        return null
+      }
+    }
+    if (err instanceof PlatformApiError && err.code === 'NETWORK_UNREACHABLE') {
+      const expiresMs = current.expiresAt ? Date.parse(current.expiresAt) : NaN
+      return !Number.isNaN(expiresMs) && expiresMs > Date.now() ? current : null
+    }
+    clearStoredSession()
+    return null
   }
 }

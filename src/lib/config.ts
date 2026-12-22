@@ -583,14 +583,18 @@ export const platformApi = {
     }
   },
 
+  getProfile(accessToken: string): Promise<ProfileSummaryResponse> {
+    return requestPlatformJson<ProfileSummaryResponse>('/me/profile', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    })
+  },
+
   async getOptionalProfile(accessToken: string): Promise<ProfileSummaryResponse | null> {
     try {
-      return await requestPlatformJson<ProfileSummaryResponse>('/me/profile', {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      })
+      return await this.getProfile(accessToken)
     } catch {
       return null
     }

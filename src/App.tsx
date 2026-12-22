@@ -20,6 +20,7 @@ import {
   ensureFreshSession,
   loadStoredSession,
   refreshStoredProfile,
+  verifyStoredSession,
 } from './lib/auth'
 import { platformApi, appConfig, type CloudWorldApi } from './lib/config'
 import {
@@ -161,6 +162,9 @@ function mapCloudWorldApi(w: CloudWorldApi): World {
 
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(() => loadStoredSession())
+  const [verifyingSession, setVerifyingSession] = useState<boolean>(() =>
+    Boolean(session && !session.profile.isOfflinePreview),
+  )
   const [platformOnline, setPlatformOnline] = useState(true)
   const [page, setPage] = useState(0)
   const [toast, setToast] = useState('')
@@ -289,10 +293,32 @@ export default function App() {
   }, [session?.accessToken, session?.profile.isOfflinePreview])
 
   useEffect(() => {
-    if (!session || session.profile.isOfflinePreview) {
-      setFriendCounts({ friends: 0, incoming: 0 })
-      setGuestInvites({ incoming: [], outgoing: [] })
-      setPlayerSkin({ skinUrl: '', capeUrl: '', slim: false })
+    if (!verifyingSession || !session || session.profile.isOfflinePreview) return
+    let active = true
+    verifyStoredSession(session).then((verified) => {
+      if (!active) return
+      if (!verified) {
+        setSession(null)
+        setWorlds([])
+        notify('Session expired or invalid. Please sign in again.')
+      } else {
+        setSession(verified)
+      }
+      setVerifyingSession(false)
+    })
+    return () => {
+      active = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [verifyingSession])
+
+  useEffect(() => {
+    if (!session || session.profile.isOfflinePreview || verifyingSession) {
+      if (!session || session.profile.isOfflinePreview) {
+        setFriendCounts({ friends: 0, incoming: 0 })
+        setGuestInvites({ incoming: [], outgoing: [] })
+        setPlayerSkin({ skinUrl: '', capeUrl: '', slim: false })
+      }
       return
     }
     setPlayerSkin(loadCachedPlayerSkin(session.profile.fpixel_uuid))
@@ -418,17 +444,30 @@ export default function App() {
     return (
       <LoginScreen
         onAuthenticated={(nextSession) => {
+          setVerifyingSession(false)
           setSession(nextSession)
           setPage(0)
           notify(`Signed in as ${nextSession.profile.username}`)
         }}
         onOfflinePreview={() => {
           const preview = createDevOfflineSession()
+          setVerifyingSession(false)
           setSession(preview)
           setPage(0)
           notify('Loaded offline DEV preview')
         }}
       />
+    )
+  }
+
+  if (verifyingSession) {
+    return (
+      <div className="grid h-screen place-items-center bg-[#121215] text-white">
+        <div className="bevel flex items-center gap-3 bg-panel px-5 py-4 font-mono text-sm text-ice">
+          <span className="inline-block size-2.5 animate-pulse bg-ice" />
+          Verifying FPixel session...
+        </div>
+      </div>
     )
   }
 
