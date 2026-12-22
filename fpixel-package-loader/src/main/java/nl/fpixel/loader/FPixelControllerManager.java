@@ -1,0 +1,384 @@
+package nl.fpixel.loader;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import java.lang.reflect.Field;
+import java.nio.IntBuffer;
+import java.util.Locale;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Options;
+import net.minecraft.client.input.MouseButtonInfo;
+import org.lwjgl.sdl.SDLGamepad;
+import org.lwjgl.sdl.SDLInit;
+import org.lwjgl.sdl.SDLMouse;
+import org.lwjgl.sdl.SDLStdinc;
+import org.lwjgl.system.MemoryUtil;
+
+/**
+ * Native SDL3 controller/gamepad engine built directly into FPixel v3 (Minecraft 26.3).
+ * Supports Xbox, PlayStation (DualShock 4 / DualSense), Nintendo Switch Pro / Joy-Con,
+ * Steam Deck, and standard HID gamepads with hot-plug detection, smooth right-stick look,
+ * full gameplay bindings, and a virtual cursor for menus, inventories, and chests.
+ */
+public final class FPixelControllerManager {
+    private static final float MOVE_DEADZONE = 0.18f;
+    private static final float LOOK_DEADZONE = 0.15f;
+    private static final float TRIGGER_THRESHOLD = 0.35f;
+    private static final float LOOK_SPEED_DEG_PER_SEC = 185.0f;
+    private static final float CURSOR_SPEED_PX_PER_SEC = 560.0f;
+    private static final int RESCAN_INTERVAL_TICKS = 40;
+
+    private static volatile boolean sdlInitialized = false;
+    private static long activeGamepad = 0L;
+    private static String detectedFamily = "Xbox Controller";
+    private static int tickCounter = 0;
+    private static long lastFrameNanos = 0L;
+
+    private static boolean controllerOwnedMove = false;
+    private static boolean prevSouth = false;
+    private static boolean prevEast = false;
+    private static boolean prevWest = false;
+    private static boolean prevNorth = false;
+    private static boolean prevLb = false;
+    private static boolean prevRb = false;
+    private static boolean prevRt = false;
+    private static boolean prevLt = false;
+    private static boolean prevR3 = false;
+    private static boolean prevDpadUp = false;
+    private static boolean prevDpadDown = false;
+    private static boolean prevStart = false;
+    private static boolean prevMenuLeftDown = false;
+    private static boolean prevMenuRightDown = false;
+    private static boolean prevMenuShiftLeftDown = false;
+
+    private static float cursorX = -1f;
+    private static float cursorY = -1f;
+
+    private static Field keyMappingKeyField;
+
+    private FPixelControllerManager() {}
+
+    public static void initialize() {
+        if (sdlInitialized) {
+            scanForGamepad();
+            return;
+        }
+        try {
+            boolean ok = SDLInit.SDL_InitSubSystem(SDLInit.SDL_INIT_GAMEPAD);
+            sdlInitialized = ok;
+            if (ok) {
+                scanForGamepad();
+            } else {
+                System.err.println("[FPixelController] SDL_INIT_GAMEPAD returned false");
+            }
+        } catch (Throwable t) {
+            System.err.println("[FPixelController] SDL3 gamepad init skipped: " + t.getMessage());
+        }
+    }
+
+    private static void scanForGamepad() {
+        if (!sdlInitialized) {
+            return;
+        }
+        if (activeGamepad != 0L && SDLGamepad.SDL_GamepadConnected(activeGamepad)) {
+            return;
+        }
+        activeGamepad = 0L;
+
+        IntBuffer ids = null;
+        try {
+            ids = SDLGamepad.SDL_GetGamepads();
+            if (ids == null || !ids.hasRemaining()) {
+                return;
+            }
+            int firstId = ids.get(ids.position());
+            long opened = SDLGamepad.SDL_OpenGamepad(firstId);
+            if (opened != 0L) {
+                activeGamepad = opened;
+                detectedFamily = detectFamily(opened);
+                String name = SDLGamepad.SDL_GetGamepadName(opened);
+                System.out.println("[FPixelController] Connected native SDL3 gamepad: " + name + " (" + detectedFamily + ")");
+            }
+        } catch (Throwable t) {
+            System.err.println("[FPixelController] Gamepad scan failed: " + t.getMessage());
+        } finally {
+            if (ids != null) {
+                SDLStdinc.nSDL_free(MemoryUtil.memAddress(ids));
+            }
+        }
+    }
+
+    private static String detectFamily(long gamepad) {
+        int type = SDLGamepad.SDL_GetGamepadType(gamepad);
+        if (type == SDLGamepad.SDL_GAMEPAD_TYPE_PS3
+            || type == SDLGamepad.SDL_GAMEPAD_TYPE_PS4
+            || type == SDLGamepad.SDL_GAMEPAD_TYPE_PS5) {
+            return "PlayStation Controller";
+        }
+        if (type == SDLGamepad.SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO
+            || type == SDLGamepad.SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
+            || type == SDLGamepad.SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
+            || type == SDLGamepad.SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR) {
+            return "Nintendo Switch Controller";
+        }
+        String name = SDLGamepad.SDL_GetGamepadName(gamepad);
+        if (name != null) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (lower.contains("playstation") || lower.contains("dualsense") || lower.contains("dualshock")) {
+                return "PlayStation Controller";
+            }
+            if (lower.contains("nintendo") || lower.contains("switch") || lower.contains("joy-con")) {
+                return "Nintendo Switch Controller";
+            }
+        }
+        return "Xbox Controller";
+    }
+
+    public static void onClientTick(Minecraft mc) {
+        if (!sdlInitialized || mc == null) {
+            return;
+        }
+        tickCounter++;
+        if (activeGamepad == 0L || !SDLGamepad.SDL_GamepadConnected(activeGamepad)) {
+            if (tickCounter % RESCAN_INTERVAL_TICKS == 0) {
+                scanForGamepad();
+            }
+            releaseMovementIfOwned(mc.options);
+            return;
+        }
+
+        SDLGamepad.SDL_UpdateGamepads();
+
+        float lx = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFTX);
+        float ly = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFTY);
+        float rx = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_RIGHTX);
+        float ry = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_RIGHTY);
+        float lt = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+        float rt = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+
+        boolean south = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_SOUTH);
+        boolean east = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_EAST);
+        boolean west = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_WEST);
+        boolean north = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_NORTH);
+        boolean lb = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+        boolean rb = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+        boolean l3 = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_LEFT_STICK);
+        boolean r3 = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+        boolean dpadUp = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_DPAD_UP);
+        boolean dpadDown = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+        boolean start = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_START);
+
+        boolean rtHeld = rt > TRIGGER_THRESHOLD;
+        boolean ltHeld = lt > TRIGGER_THRESHOLD;
+
+        boolean anyActive = Math.abs(lx) > MOVE_DEADZONE || Math.abs(ly) > MOVE_DEADZONE
+            || Math.abs(rx) > LOOK_DEADZONE || Math.abs(ry) > LOOK_DEADZONE
+            || south || east || west || north || lb || rb || rtHeld || ltHeld || l3 || r3
+            || dpadUp || dpadDown || start;
+        if (anyActive) {
+            FPixelClientRuntime.setInputMode(detectedFamily);
+        }
+
+        if (mc.gui.screen() != null) {
+            releaseMovementIfOwned(mc.options);
+            long win = mc.getWindow().handle();
+
+            // A / Cross -> Left Click
+            if (south != prevMenuLeftDown) {
+                mc.mouseHandler.onButton(
+                    win,
+                    new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0),
+                    south ? InputConstants.PRESS : InputConstants.RELEASE
+                );
+                prevMenuLeftDown = south;
+            }
+            // X / Square -> Right Click
+            if (west != prevMenuRightDown) {
+                mc.mouseHandler.onButton(
+                    win,
+                    new MouseButtonInfo(InputConstants.MOUSE_BUTTON_RIGHT, 0),
+                    west ? InputConstants.PRESS : InputConstants.RELEASE
+                );
+                prevMenuRightDown = west;
+            }
+            // Y / Triangle -> Shift + Left Click (Quick Move)
+            if (north != prevMenuShiftLeftDown) {
+                mc.mouseHandler.onButton(
+                    win,
+                    new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, InputConstants.MOD_SHIFT),
+                    north ? InputConstants.PRESS : InputConstants.RELEASE
+                );
+                prevMenuShiftLeftDown = north;
+            }
+            // B / Circle -> Close current menu
+            if (east && !prevEast && mc.gui.screen() != null) {
+                mc.gui.screen().onClose();
+            }
+            // D-Pad Up / Down -> Scroll
+            if (dpadUp) {
+                mc.mouseHandler.onScroll(win, 0.0, 1.0);
+            } else if (dpadDown) {
+                mc.mouseHandler.onScroll(win, 0.0, -1.0);
+            }
+        } else if (mc.player != null) {
+            // Release any held menu clicks when entering gameplay
+            prevMenuLeftDown = false;
+            prevMenuRightDown = false;
+            prevMenuShiftLeftDown = false;
+
+            Options opts = mc.options;
+            boolean moveActive = Math.abs(lx) > MOVE_DEADZONE || Math.abs(ly) > MOVE_DEADZONE;
+            if (moveActive) {
+                opts.keyUp.setDown(ly < -MOVE_DEADZONE);
+                opts.keyDown.setDown(ly > MOVE_DEADZONE);
+                opts.keyLeft.setDown(lx < -MOVE_DEADZONE);
+                opts.keyRight.setDown(lx > MOVE_DEADZONE);
+                controllerOwnedMove = true;
+            } else {
+                releaseMovementIfOwned(opts);
+            }
+
+            opts.keyJump.setDown(south);
+            opts.keyShift.setDown(east);
+            opts.keySprint.setDown(l3);
+
+            if (west && !prevWest) {
+                clickMapping(opts.keyInventory);
+            }
+            if (north && !prevNorth) {
+                clickMapping(opts.keyDrop);
+            }
+            if (lb && !prevLb) {
+                int slot = mc.player.getInventory().getSelectedSlot();
+                mc.player.getInventory().setSelectedSlot((slot + 8) % 9);
+            }
+            if (rb && !prevRb) {
+                int slot = mc.player.getInventory().getSelectedSlot();
+                mc.player.getInventory().setSelectedSlot((slot + 1) % 9);
+            }
+
+            if (rtHeld && !prevRt) {
+                clickMapping(opts.keyAttack);
+            }
+            opts.keyAttack.setDown(rtHeld);
+
+            if (ltHeld && !prevLt) {
+                clickMapping(opts.keyUse);
+            }
+            opts.keyUse.setDown(ltHeld);
+
+            if ((r3 && !prevR3) || (dpadUp && !prevDpadUp)) {
+                opts.setCameraType(opts.getCameraType().cycle());
+            }
+            if (dpadDown && !prevDpadDown) {
+                clickMapping(opts.keySwapOffhand);
+            }
+            if (start && !prevStart) {
+                mc.pauseGame(false);
+            }
+        }
+
+        prevSouth = south;
+        prevEast = east;
+        prevWest = west;
+        prevNorth = north;
+        prevLb = lb;
+        prevRb = rb;
+        prevRt = rtHeld;
+        prevLt = ltHeld;
+        prevR3 = r3;
+        prevDpadUp = dpadUp;
+        prevDpadDown = dpadDown;
+        prevStart = start;
+    }
+
+    public static void onRenderFrame(Minecraft mc) {
+        if (!sdlInitialized || activeGamepad == 0L || mc == null) {
+            lastFrameNanos = System.nanoTime();
+            return;
+        }
+        long now = System.nanoTime();
+        if (lastFrameNanos == 0L) {
+            lastFrameNanos = now;
+            return;
+        }
+        float dt = Math.min(0.05f, (now - lastFrameNanos) / 1_000_000_000.0f);
+        lastFrameNanos = now;
+
+        if (!SDLGamepad.SDL_GamepadConnected(activeGamepad)) {
+            return;
+        }
+        SDLGamepad.SDL_UpdateGamepads();
+
+        if (mc.gui.screen() != null) {
+            float lx = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFTX);
+            float ly = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFTY);
+            if (Math.abs(lx) > MOVE_DEADZONE || Math.abs(ly) > MOVE_DEADZONE) {
+                int w = mc.getWindow().getScreenWidth();
+                int h = mc.getWindow().getScreenHeight();
+                if (cursorX < 0f || cursorY < 0f) {
+                    cursorX = (float) mc.mouseHandler.xpos();
+                    cursorY = (float) mc.mouseHandler.ypos();
+                }
+                cursorX = Math.max(0f, Math.min(w, cursorX + applyCurve(lx, MOVE_DEADZONE) * CURSOR_SPEED_PX_PER_SEC * dt));
+                cursorY = Math.max(0f, Math.min(h, cursorY + applyCurve(ly, MOVE_DEADZONE) * CURSOR_SPEED_PX_PER_SEC * dt));
+                SDLMouse.SDL_WarpMouseInWindow(mc.getWindow().handle(), cursorX, cursorY);
+                FPixelClientRuntime.setInputMode(detectedFamily);
+            }
+            float ry = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_RIGHTY);
+            if (Math.abs(ry) > LOOK_DEADZONE) {
+                mc.mouseHandler.onScroll(mc.getWindow().handle(), 0.0, -applyCurve(ry, LOOK_DEADZONE) * dt * 8.0);
+            }
+        } else if (mc.player != null) {
+            cursorX = -1f;
+            cursorY = -1f;
+            float rx = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_RIGHTX);
+            float ry = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_RIGHTY);
+            if (Math.abs(rx) > LOOK_DEADZONE || Math.abs(ry) > LOOK_DEADZONE) {
+                double dx = applyCurve(rx, LOOK_DEADZONE) * LOOK_SPEED_DEG_PER_SEC * dt;
+                double dy = applyCurve(ry, LOOK_DEADZONE) * LOOK_SPEED_DEG_PER_SEC * dt;
+                mc.player.turn(dx * 6.5, dy * 6.5);
+                FPixelClientRuntime.setInputMode(detectedFamily);
+            }
+        }
+    }
+
+    private static float readAxis(int axis) {
+        return SDLGamepad.SDL_GetGamepadAxis(activeGamepad, axis) / 32767.0f;
+    }
+
+    private static float applyCurve(float raw, float deadzone) {
+        float abs = Math.abs(raw);
+        if (abs <= deadzone) {
+            return 0f;
+        }
+        float norm = (abs - deadzone) / (1.0f - deadzone);
+        return Math.copySign(norm * norm, raw);
+    }
+
+    private static void releaseMovementIfOwned(Options opts) {
+        if (!controllerOwnedMove || opts == null) {
+            return;
+        }
+        opts.keyUp.setDown(false);
+        opts.keyDown.setDown(false);
+        opts.keyLeft.setDown(false);
+        opts.keyRight.setDown(false);
+        controllerOwnedMove = false;
+    }
+
+    private static void clickMapping(KeyMapping mapping) {
+        try {
+            if (keyMappingKeyField == null) {
+                Field f = KeyMapping.class.getDeclaredField("key");
+                f.setAccessible(true);
+                keyMappingKeyField = f;
+            }
+            InputConstants.Key key = (InputConstants.Key) keyMappingKeyField.get(mapping);
+            if (key != null) {
+                KeyMapping.click(key);
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+}

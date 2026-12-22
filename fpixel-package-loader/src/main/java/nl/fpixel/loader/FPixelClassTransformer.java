@@ -17,6 +17,8 @@ import org.objectweb.asm.Opcodes;
  * 5. AbstractRecipeBookScreen.init() -> opens Recipe Book by default on first open per screen type
  * 6. RecipeBookComponent.extractRenderState(...) & updateScreenPosition(...) -> height-matched dark frame + clean gap
  * 7. ToastManager.addToast(...) -> silences false UNSECURE_SERVER_WARNING toast on FPixel Yggdrasil network
+ * 8. LoadingOverlay.extractRenderState(...) -> renders animated FPixel startup splash & triggers API bootstrap
+ * 9. Minecraft.tick() / runTick(boolean) -> drives native SDL3 controller engine
  */
 public final class FPixelClassTransformer implements ClassFileTransformer {
     private static final String TARGET_GUI = "net/minecraft/client/gui/Gui";
@@ -25,6 +27,8 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
     private static final String TARGET_RECIPE_BOOK_SCREEN = "net/minecraft/client/gui/screens/inventory/AbstractRecipeBookScreen";
     private static final String TARGET_RECIPE_BOOK_COMPONENT = "net/minecraft/client/gui/screens/recipebook/RecipeBookComponent";
     private static final String TARGET_TOAST_MANAGER = "net/minecraft/client/gui/components/toasts/ToastManager";
+    private static final String TARGET_LOADING_OVERLAY = "net/minecraft/client/gui/screens/LoadingOverlay";
+    private static final String TARGET_MINECRAFT = "net/minecraft/client/Minecraft";
     private static final String HOOKS_OWNER = "nl/fpixel/loader/FPixelClientHooks";
 
     @Override
@@ -52,6 +56,12 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
         }
         if (TARGET_TOAST_MANAGER.equals(className)) {
             return transformToastManager(classfileBuffer);
+        }
+        if (TARGET_LOADING_OVERLAY.equals(className)) {
+            return transformLoadingOverlay(classfileBuffer);
+        }
+        if (TARGET_MINECRAFT.equals(className)) {
+            return transformMinecraft(classfileBuffer);
         }
         return null;
     }
@@ -280,6 +290,93 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
                             super.visitInsn(Opcodes.RETURN);
                             super.visitLabel(continueVanilla);
                             super.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
+                        }
+                    };
+                }
+                return mv;
+            }
+        };
+        reader.accept(visitor, 0);
+        return writer.toByteArray();
+    }
+
+    static byte[] transformLoadingOverlay(byte[] bytecode) {
+        ClassReader reader = new ClassReader(bytecode);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ("extractRenderState".equals(name)
+                    && "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitInsn(int opcode) {
+                            if (opcode == Opcodes.RETURN) {
+                                super.visitVarInsn(Opcodes.ALOAD, 0);
+                                super.visitVarInsn(Opcodes.ALOAD, 1);
+                                super.visitVarInsn(Opcodes.ILOAD, 2);
+                                super.visitVarInsn(Opcodes.ILOAD, 3);
+                                super.visitVarInsn(Opcodes.FLOAD, 4);
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    "nl/fpixel/loader/FPixelSplashOverlay",
+                                    "onAfterExtractRenderState",
+                                    "(Lnet/minecraft/client/gui/screens/LoadingOverlay;Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",
+                                    false
+                                );
+                            }
+                            super.visitInsn(opcode);
+                        }
+                    };
+                }
+                return mv;
+            }
+        };
+        reader.accept(visitor, 0);
+        return writer.toByteArray();
+    }
+
+    static byte[] transformMinecraft(byte[] bytecode) {
+        ClassReader reader = new ClassReader(bytecode);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ("tick".equals(name) && "()V".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitInsn(int opcode) {
+                            if (opcode == Opcodes.RETURN) {
+                                super.visitVarInsn(Opcodes.ALOAD, 0);
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    "nl/fpixel/loader/FPixelControllerManager",
+                                    "onClientTick",
+                                    "(Lnet/minecraft/client/Minecraft;)V",
+                                    false
+                                );
+                            }
+                            super.visitInsn(opcode);
+                        }
+                    };
+                }
+                if ("runTick".equals(name) && "(Z)V".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitInsn(int opcode) {
+                            if (opcode == Opcodes.RETURN) {
+                                super.visitVarInsn(Opcodes.ALOAD, 0);
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    "nl/fpixel/loader/FPixelControllerManager",
+                                    "onRenderFrame",
+                                    "(Lnet/minecraft/client/Minecraft;)V",
+                                    false
+                                );
+                            }
+                            super.visitInsn(opcode);
                         }
                     };
                 }
