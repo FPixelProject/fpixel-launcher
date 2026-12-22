@@ -32,7 +32,7 @@
     "active": true,
     "targets": "all",
     "resources": [
-      "resources/fpixel-client-mod.jar"
+      "resources/fpixel-package-loader.jar"
     ],
     "icon": [
       "icons/32x32.png",

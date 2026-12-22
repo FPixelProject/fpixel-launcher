@@ -1,4 +1,4 @@
-package nl.fpixel.client;
+package nl.fpixel.loader;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -16,10 +16,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
 public class FPixelTitleScreen extends Screen {
-    private static final Identifier PORTAL_BG = Identifier.fromNamespaceAndPath("fpixel", "textures/gui/portal.png");
-    private static final int PORTAL_W = 1024;
-    private static final int PORTAL_H = 576;
-
     private static final int COL_ICE = 0xFF57C7FF;
     private static final int COL_TEXT = 0xFFFFFFFF;
     private static final int COL_MUTED = 0xFF9FB0C4;
@@ -48,7 +44,6 @@ public class FPixelTitleScreen extends Screen {
         int btnH = 26;
         int gap = 6;
 
-        // Top-right Friends List button
         int friendsW = 106;
         int friendsX = this.width - friendsW - 16;
         addRenderableWidget(new FPixelButton(
@@ -58,7 +53,6 @@ public class FPixelTitleScreen extends Screen {
             () -> openMultiplayer()
         ));
 
-        // Left column main menu buttons
         addRenderableWidget(new FPixelButton(
             leftX, menuTopY, leftW, btnH,
             "Singleplayer",
@@ -96,7 +90,6 @@ public class FPixelTitleScreen extends Screen {
             () -> Minecraft.getInstance().stop()
         ));
 
-        // Right column PLAYER SHOWCASE toggle buttons
         int cardW = Math.min(200, Math.max(154, this.width / 4));
         int cardH = Math.min(240, Math.max(185, this.height - 96));
         int cardX = Math.max(leftX + leftW + 24, this.width - cardW - Math.max(24, this.width / 12));
@@ -132,7 +125,7 @@ public class FPixelTitleScreen extends Screen {
 
     private void connectToProxy(String label) {
         Minecraft mc = Minecraft.getInstance();
-        String addr = FPixelClientMod.getProxyAddress();
+        String addr = FPixelClientRuntime.getProxyAddress();
         ServerAddress parsed = ServerAddress.parseString(addr);
         ServerData data = new ServerData(label, addr, ServerData.Type.OTHER);
         ConnectScreen.startConnecting(this, mc, parsed, data, false, null);
@@ -140,23 +133,30 @@ public class FPixelTitleScreen extends Screen {
 
     @Override
     public void extractBackground(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTick) {
-        // Cover-scale portal.png to fill the screen
-        float screenRatio = (float) this.width / Math.max(1, this.height);
-        float texRatio = (float) PORTAL_W / PORTAL_H;
-        float u = 0f;
-        float v = 0f;
-        int rw = PORTAL_W;
-        int rh = PORTAL_H;
-        if (screenRatio > texRatio) {
-            rh = Math.round(PORTAL_W / screenRatio);
-            v = (PORTAL_H - rh) / 2f;
+        if (FPixelClientRuntime.hasPortalTexture()) {
+            float screenRatio = (float) this.width / Math.max(1, this.height);
+            float texRatio = (float) FPixelClientRuntime.PORTAL_W / FPixelClientRuntime.PORTAL_H;
+            float u = 0f;
+            float v = 0f;
+            int rw = FPixelClientRuntime.PORTAL_W;
+            int rh = FPixelClientRuntime.PORTAL_H;
+            if (screenRatio > texRatio) {
+                rh = Math.round(FPixelClientRuntime.PORTAL_W / screenRatio);
+                v = (FPixelClientRuntime.PORTAL_H - rh) / 2f;
+            } else {
+                rw = Math.round(FPixelClientRuntime.PORTAL_H * screenRatio);
+                u = (FPixelClientRuntime.PORTAL_W - rw) / 2f;
+            }
+            gui.blit(
+                RenderPipelines.GUI_TEXTURED,
+                FPixelClientRuntime.PORTAL_ID,
+                0, 0, u, v, this.width, this.height, rw, rh,
+                FPixelClientRuntime.PORTAL_W, FPixelClientRuntime.PORTAL_H
+            );
+            gui.fillGradient(0, 0, this.width, this.height, 0x990A0F18, 0xCC0A0F18);
         } else {
-            rw = Math.round(PORTAL_H * screenRatio);
-            u = (PORTAL_W - rw) / 2f;
+            gui.fillGradient(0, 0, this.width, this.height, 0xFF0E1724, 0xFF090D14);
         }
-        gui.blit(RenderPipelines.GUI_TEXTURED, PORTAL_BG, 0, 0, u, v, this.width, this.height, rw, rh, PORTAL_W, PORTAL_H);
-        // Subtle dark atmospheric vignette matching the FPixel dark style
-        gui.fillGradient(0, 0, this.width, this.height, 0x990A0F18, 0xCC0A0F18);
     }
 
     @Override
@@ -174,7 +174,6 @@ public class FPixelTitleScreen extends Screen {
         int leftX = Math.max(24, this.width / 9);
         int menuTopY = Math.max(96, this.height / 2 - 22);
 
-        // Clean "FPixel v3" wordmark (NO staging edition, NO Java + Bedrock Hybrid)
         String mainWord = "FPixel ";
         String verWord = "v3";
         float titleScale = Math.max(2.2f, Math.min(3.0f, leftW / 70f));
@@ -189,23 +188,19 @@ public class FPixelTitleScreen extends Screen {
         gui.text(this.font, verWord, this.font.width(mainWord), 0, COL_ICE, true);
         gui.pose().popMatrix();
 
-        // Right-hand PLAYER SHOWCASE card
         int cardW = Math.min(200, Math.max(154, this.width / 4));
         int cardH = Math.min(240, Math.max(185, this.height - 96));
         int cardX = Math.max(leftX + leftW + 24, this.width - cardW - Math.max(24, this.width / 12));
         int cardY = (this.height - cardH) / 2 + 6;
         int innerPad = 10;
 
-        // Card outer panel & bevel border
         drawPanel(gui, cardX, cardY, cardW, cardH, COL_PANEL, COL_PANEL_BORDER);
 
-        // Header text
         gui.text(this.font, "PLAYER SHOWCASE", cardX + innerPad, cardY + innerPad, COL_ICE, false);
         String username = Minecraft.getInstance().getUser().getName();
         gui.text(this.font, username, cardX + innerPad, cardY + innerPad + 12, COL_TEXT, true);
 
-        // Rank badge (only when known)
-        String rank = FPixelClientMod.getPlayerRank();
+        String rank = FPixelClientRuntime.getPlayerRank();
         if (!rank.isEmpty()) {
             int badgeW = this.font.width(rank) + 10;
             int badgeX = cardX + cardW - innerPad - badgeW;
@@ -215,7 +210,6 @@ public class FPixelTitleScreen extends Screen {
             gui.text(this.font, rank, badgeX + 5, badgeY + 3, COL_GOLD, false);
         }
 
-        // Skin viewport
         int vpX = cardX + innerPad;
         int vpY = cardY + innerPad + 28;
         int vpW = cardW - innerPad * 2;
@@ -223,18 +217,15 @@ public class FPixelTitleScreen extends Screen {
         gui.fillGradient(vpX, vpY, vpX + vpW, vpY + vpH, 0xFF15283B, COL_VIEWPORT_BG);
         drawOutline(gui, vpX, vpY, vpW, vpH, 0xFF283748);
 
-        // Pedestal bar at the bottom of the viewport
         int pedY = vpY + vpH - 14;
         gui.fill(vpX + 10, pedY, vpX + vpW - 10, pedY + 7, 0xFF1F384A);
         gui.fill(vpX + 10, pedY, vpX + vpW - 10, pedY + 1, 0xFF3E6F8C);
 
-        // Render player skin (front or back based on rotationPhase)
         renderPlayerSkin(gui, vpX + vpW / 2, pedY - 2, Math.max(2, Math.min(4, (vpH - 22) / 32)));
     }
 
     private void renderPlayerSkin(GuiGraphicsExtractor gui, int centerX, int feetY, int px) {
         if (!PlayerSkinStore.hasSkin()) {
-            // Subtle placeholder silhouette while texture downloads
             int w = 8 * px;
             gui.fill(centerX - w / 2, feetY - 32 * px, centerX + w / 2, feetY, 0x6657C7FF);
             return;
@@ -248,7 +239,6 @@ public class FPixelTitleScreen extends Screen {
         int bodyY = feetY - 24 * px;
         int legY = feetY - 12 * px;
 
-        // Draw cape behind player when facing front
         if (capeEnabled && PlayerSkinStore.hasCape() && !showBack) {
             int cw = 10 * px;
             int ch = 16 * px;
@@ -260,50 +250,44 @@ public class FPixelTitleScreen extends Screen {
             );
         }
 
-        // Legs (front vs back UVs)
         if (!showBack) {
-            blitPart(gui, skin, centerX - 4 * px, legY, 4, 20, 4, 12, px);       // right leg
-            blitPart(gui, skin, centerX, legY, 20, 52, 4, 12, px);                // left leg
-            blitPart(gui, skin, centerX - 4 * px, legY, 4, 36, 4, 12, px);        // right pant overlay
-            blitPart(gui, skin, centerX, legY, 4, 52, 4, 12, px);                 // left pant overlay
+            blitPart(gui, skin, centerX - 4 * px, legY, 4, 20, 4, 12, px);
+            blitPart(gui, skin, centerX, legY, 20, 52, 4, 12, px);
+            blitPart(gui, skin, centerX - 4 * px, legY, 4, 36, 4, 12, px);
+            blitPart(gui, skin, centerX, legY, 4, 52, 4, 12, px);
         } else {
-            blitPart(gui, skin, centerX - 4 * px, legY, 28, 52, 4, 12, px);       // left leg back
-            blitPart(gui, skin, centerX, legY, 12, 20, 4, 12, px);                // right leg back
-            blitPart(gui, skin, centerX - 4 * px, legY, 12, 52, 4, 12, px);       // left pant back
-            blitPart(gui, skin, centerX, legY, 12, 36, 4, 12, px);                // right pant back
+            blitPart(gui, skin, centerX - 4 * px, legY, 28, 52, 4, 12, px);
+            blitPart(gui, skin, centerX, legY, 12, 20, 4, 12, px);
+            blitPart(gui, skin, centerX - 4 * px, legY, 12, 52, 4, 12, px);
+            blitPart(gui, skin, centerX, legY, 12, 36, 4, 12, px);
         }
 
-        // Body
         if (!showBack) {
-            blitPart(gui, skin, centerX - 4 * px, bodyY, 20, 20, 8, 12, px);      // torso front
-            blitPart(gui, skin, centerX - 4 * px, bodyY, 20, 36, 8, 12, px);      // jacket overlay
+            blitPart(gui, skin, centerX - 4 * px, bodyY, 20, 20, 8, 12, px);
+            blitPart(gui, skin, centerX - 4 * px, bodyY, 20, 36, 8, 12, px);
         } else {
-            blitPart(gui, skin, centerX - 4 * px, bodyY, 32, 20, 8, 12, px);      // torso back
-            blitPart(gui, skin, centerX - 4 * px, bodyY, 32, 36, 8, 12, px);      // jacket back
+            blitPart(gui, skin, centerX - 4 * px, bodyY, 32, 20, 8, 12, px);
+            blitPart(gui, skin, centerX - 4 * px, bodyY, 32, 36, 8, 12, px);
         }
 
-        // Arms
         if (!showBack) {
-            blitPart(gui, skin, centerX - (4 + armW) * px, bodyY, 44, 20, armW, 12, px);      // right arm
-            blitPart(gui, skin, centerX + 4 * px, bodyY, 36, 52, armW, 12, px);               // left arm
-            blitPart(gui, skin, centerX - (4 + armW) * px, bodyY, 44, 36, armW, 12, px);      // right sleeve
-            blitPart(gui, skin, centerX + 4 * px, bodyY, 52, 52, armW, 12, px);               // left sleeve
+            blitPart(gui, skin, centerX - (4 + armW) * px, bodyY, 44, 20, armW, 12, px);
+            blitPart(gui, skin, centerX + 4 * px, bodyY, 36, 52, armW, 12, px);
+            blitPart(gui, skin, centerX - (4 + armW) * px, bodyY, 44, 36, armW, 12, px);
+            blitPart(gui, skin, centerX + 4 * px, bodyY, 52, 52, armW, 12, px);
         } else {
-            int backOffset = slim ? 4 : 4;
-            blitPart(gui, skin, centerX - (4 + armW) * px, bodyY, 44 + backOffset + armW, 52, armW, 12, px);
+            blitPart(gui, skin, centerX - (4 + armW) * px, bodyY, 44 + 4 + armW, 52, armW, 12, px);
             blitPart(gui, skin, centerX + 4 * px, bodyY, 44 + armW + 4, 20, armW, 12, px);
         }
 
-        // Head + Hat overlay
         if (!showBack) {
-            blitPart(gui, skin, centerX - 4 * px, headY, 8, 8, 8, 8, px);         // head front
-            blitPart(gui, skin, centerX - 4 * px, headY, 40, 8, 8, 8, px);        // hat overlay
+            blitPart(gui, skin, centerX - 4 * px, headY, 8, 8, 8, 8, px);
+            blitPart(gui, skin, centerX - 4 * px, headY, 40, 8, 8, 8, px);
         } else {
-            blitPart(gui, skin, centerX - 4 * px, headY, 24, 8, 8, 8, px);        // head back
-            blitPart(gui, skin, centerX - 4 * px, headY, 56, 8, 8, 8, px);        // hat back
+            blitPart(gui, skin, centerX - 4 * px, headY, 24, 8, 8, 8, px);
+            blitPart(gui, skin, centerX - 4 * px, headY, 56, 8, 8, 8, px);
         }
 
-        // Draw cape in front when facing back
         if (capeEnabled && PlayerSkinStore.hasCape() && showBack) {
             int cw = 10 * px;
             int ch = 16 * px;
@@ -370,7 +354,6 @@ public class FPixelTitleScreen extends Screen {
             int border = hovered ? COL_ICE : 0xFF3E4452;
             gui.fill(x, y, x + w, y + h, bg);
             drawOutline(gui, x, y, w, h, border);
-            // Subtle top highlight bevel
             gui.fill(x + 1, y + 1, x + w - 1, y + 2, hovered ? 0x4457C7FF : 0x1FFFFFFF);
 
             var font = Minecraft.getInstance().font;

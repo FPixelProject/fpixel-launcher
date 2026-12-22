@@ -11,7 +11,6 @@ java {
 }
 
 repositories {
-    maven { url = 'https://maven.fabricmc.net/' }
     mavenCentral()
 }
 
@@ -24,8 +23,7 @@ def mcBaseDir = System.getenv('FPIXEL_MC_DIR') ?: (
 )
 
 dependencies {
-    compileOnly 'net.fabricmc:fabric-loader:0.20.1'
-    compileOnly 'net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7'
+    implementation 'org.ow2.asm:asm:9.10.1'
     compileOnly files("${mcBaseDir}/versions/26.3/26.3.jar")
     compileOnly fileTree(dir: "${mcBaseDir}/libraries", include: '**/*.jar')
 }
@@ -36,6 +34,17 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 jar {
-    archiveBaseName = 'fpixel-client-mod'
+    archiveBaseName = 'fpixel-package-loader'
     archiveVersion = '0.1.0'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes(
+            'Premain-Class': 'nl.fpixel.loader.FPixelLoaderAgent',
+            'Can-Retransform-Classes': 'false',
+            'Can-Redefine-Classes': 'false'
+        )
+    }
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
 }

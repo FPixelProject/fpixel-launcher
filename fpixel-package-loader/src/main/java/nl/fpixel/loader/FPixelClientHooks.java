@@ -1,28 +1,33 @@
-package nl.fpixel.client.mixin;
+package nl.fpixel.loader;
 
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
-import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-@Mixin(JoinMultiplayerScreen.class)
-public abstract class JoinMultiplayerScreenMixin extends Screen {
-    protected JoinMultiplayerScreenMixin(Component title) {
-        super(title);
+/**
+ * Runtime hook entrypoints invoked by our pure-ASM FPixelClassTransformer.
+ */
+public final class FPixelClientHooks {
+    private FPixelClientHooks() {}
+
+    public static Screen onSetScreen(Screen screen) {
+        FPixelClientRuntime.ensureInitialized();
+        if (screen instanceof TitleScreen) {
+            return new FPixelTitleScreen();
+        }
+        return screen;
     }
 
-    @Inject(method = "init", at = @At("TAIL"))
-    private void fpixel$hideDirectAndAddButtons(CallbackInfo ci) {
-        for (GuiEventListener child : this.children()) {
+    public static void onMultiplayerInit(JoinMultiplayerScreen screen) {
+        FPixelClientRuntime.ensureInitialized();
+        for (GuiEventListener child : screen.children()) {
             if (child instanceof AbstractWidget widget) {
                 Component msg = widget.getMessage();
-                boolean hide = false;
+                boolean hide;
                 if (msg.getContents() instanceof TranslatableContents tc) {
                     String key = tc.getKey();
                     hide = "selectServer.direct".equals(key) || "selectServer.add".equals(key);

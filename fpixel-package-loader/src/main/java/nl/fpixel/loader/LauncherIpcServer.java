@@ -1,4 +1,4 @@
-package nl.fpixel.client;
+package nl.fpixel.loader;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -43,7 +43,7 @@ public final class LauncherIpcServer {
             s.start();
             server = s;
         } catch (IOException ex) {
-            System.err.println("[FPixel] Failed to start IPC server on 127.0.0.1:" + port + ": " + ex.getMessage());
+            System.err.println("[FPixelLoader] Failed to start IPC server on 127.0.0.1:" + port + ": " + ex.getMessage());
         }
     }
 

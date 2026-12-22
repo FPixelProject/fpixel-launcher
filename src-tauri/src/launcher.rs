@@ -112,45 +112,6 @@ pub struct LaunchRequest {
     pub skin_model: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct FabricProfile {
-    #[serde(rename = "mainClass")]
-    main_class: String,
-    #[serde(default)]
-    arguments: Option<FabricArguments>,
-    #[serde(default)]
-    libraries: Vec<FabricLibrary>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FabricArguments {
-    #[serde(default)]
-    jvm: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FabricLibrary {
-    name: String,
-    url: String,
-    #[serde(default)]
-    sha1: Option<String>,
-}
-
-const FABRIC_LOADER_VERSION: &str = "0.20.1";
-
-fn maven_coords_to_rel_path(coords: &str) -> Option<String> {
-    let mut parts = coords.split(':');
-    let group = parts.next()?.replace('.', "/");
-    let artifact = parts.next()?;
-    let version = parts.next()?;
-    let classifier = parts.next();
-    let filename = match classifier {
-        Some(cls) => format!("{artifact}-{version}-{cls}.jar"),
-        None => format!("{artifact}-{version}.jar"),
-    };
-    Some(format!("{group}/{artifact}/{version}/{filename}"))
-}
-
 fn generate_ipc_token() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -189,28 +150,35 @@ async fn send_ipc_connect(port: u16, token: &str, address: &str, name: &str) -> 
     }
 }
 
-async fn install_bundled_client_mod(app: &AppHandle, instance_dir: &Path) -> bool {
-    let mods_dir = instance_dir.join("mods");
-    if tokio::fs::create_dir_all(&mods_dir).await.is_err() {
-        return false;
-    }
-    let dest = mods_dir.join("fpixel-client-mod.jar");
+async fn install_bundled_package_loader(app: &AppHandle, instance_dir: &Path) -> Option<PathBuf> {
+    // Clean up any legacy Fabric client mod jar if present
+    let _ = tokio::fs::remove_file(instance_dir.join("mods").join("fpixel-client-mod.jar")).await;
+
+    let loader_dir = instance_dir.join("loader");
+    tokio::fs::create_dir_all(&loader_dir).await.ok()?;
+    let dest = loader_dir.join("fpixel-package-loader.jar");
 
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(res_dir) = app.path().resource_dir() {
-        candidates.push(res_dir.join("resources").join("fpixel-client-mod.jar"));
-        candidates.push(res_dir.join("fpixel-client-mod.jar"));
+        candidates.push(res_dir.join("resources").join("fpixel-package-loader.jar"));
+        candidates.push(res_dir.join("fpixel-package-loader.jar"));
     }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources").join("fpixel-client-mod.jar"));
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("fpixel-package-loader.jar"),
+    );
 
     for src in candidates {
-        if src.is_file() {
-            if tokio::fs::copy(&src, &dest).await.is_ok() {
-                return true;
-            }
+        if src.is_file() && tokio::fs::copy(&src, &dest).await.is_ok() {
+            return Some(dest);
         }
     }
-    dest.is_file()
+    if dest.is_file() {
+        Some(dest)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1476,108 +1444,40 @@ async fn execute_launch(
         _ => None,
     };
 
-    let client_mod_installed = install_bundled_client_mod(app, &instance_dir).await;
-    let mut launch_main_class = detail.main_class.clone();
+    let loader_jar = install_bundled_package_loader(app, &instance_dir).await;
     let mut extra_jvm_args: Vec<String> = Vec::new();
     let mut ipc_creds: Option<(u16, String)> = None;
 
-    if client_mod_installed {
-        let fabric_url = format!(
-            "https://meta.fabricmc.net/v2/versions/loader/{}/{FABRIC_LOADER_VERSION}/profile/json",
-            detail.id
-        );
-        let fabric_cache_path = version_dir.join(format!("fabric-{FABRIC_LOADER_VERSION}.json"));
-        let fabric_bytes = match client.get(&fabric_url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(b) => {
-                    let _ = tokio::fs::write(&fabric_cache_path, &b).await;
-                    Some(b.to_vec())
-                }
-                Err(_) => tokio::fs::read(&fabric_cache_path).await.ok(),
-            },
-            _ => tokio::fs::read(&fabric_cache_path).await.ok(),
+    if let Some(loader_path) = loader_jar {
+        extra_jvm_args.push(format!("-javaagent:{}", loader_path.display()));
+        if let Some(port) = pick_free_ipc_port() {
+            let token = generate_ipc_token();
+            extra_jvm_args.push(format!("-Dfpixel.ipc.port={port}"));
+            extra_jvm_args.push(format!("-Dfpixel.ipc.token={token}"));
+            ipc_creds = Some((port, token));
+        }
+        let proxy_addr = if !connect_address.starts_with("127.0.0.1")
+            && !connect_address.starts_with("localhost")
+        {
+            connect_address
+        } else {
+            "fpixel.nl:25565"
         };
-
-        if let Some(bytes) = fabric_bytes {
-            if let Ok(fabric_profile) = serde_json::from_slice::<FabricProfile>(&bytes) {
-                let mut fabric_cp: Vec<String> = Vec::new();
-                let mut fabric_ok = true;
-                for flib in &fabric_profile.libraries {
-                    let Some(rel) = maven_coords_to_rel_path(&flib.name) else {
-                        fabric_ok = false;
-                        break;
-                    };
-                    let dest = libraries_dir.join(&rel);
-                    if !dest.exists() {
-                        let base_url = flib.url.trim_end_matches('/');
-                        let lib_url = format!("{base_url}/{rel}");
-                        if let Some(expected_sha) = flib.sha1.as_deref() {
-                            if download_if_needed(&client, &lib_url, &dest, expected_sha)
-                                .await
-                                .is_err()
-                            {
-                                fabric_ok = false;
-                                break;
-                            }
-                        } else if let Ok(resp) = client.get(&lib_url).send().await {
-                            if let Ok(raw) = resp.bytes().await {
-                                if let Some(parent) = dest.parent() {
-                                    let _ = tokio::fs::create_dir_all(parent).await;
-                                }
-                                if tokio::fs::write(&dest, &raw).await.is_err() {
-                                    fabric_ok = false;
-                                    break;
-                                }
-                            } else {
-                                fabric_ok = false;
-                                break;
-                            }
-                        } else {
-                            fabric_ok = false;
-                            break;
-                        }
-                    }
-                    fabric_cp.push(dest.display().to_string());
-                }
-                if fabric_ok {
-                    // Prepend Fabric Loader + ASM + Mixin jars ahead of vanilla jars
-                    fabric_cp.append(&mut classpath_entries);
-                    classpath_entries = fabric_cp;
-                    launch_main_class = fabric_profile.main_class;
-                    if let Some(args) = fabric_profile.arguments {
-                        extra_jvm_args.extend(args.jvm);
-                    }
-                    if let Some(port) = pick_free_ipc_port() {
-                        let token = generate_ipc_token();
-                        extra_jvm_args.push(format!("-Dfpixel.ipc.port={port}"));
-                        extra_jvm_args.push(format!("-Dfpixel.ipc.token={token}"));
-                        ipc_creds = Some((port, token));
-                    }
-                    let proxy_addr = if !connect_address.starts_with("127.0.0.1")
-                        && !connect_address.starts_with("localhost")
-                    {
-                        connect_address
-                    } else {
-                        "fpixel.nl:25565"
-                    };
-                    extra_jvm_args.push(format!("-Dfpixel.proxy.address={proxy_addr}"));
-                    if let Some(api_url) = request.platform_api_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        extra_jvm_args.push(format!("-Dfpixel.platform.url={api_url}"));
-                    }
-                    if let Some(rank) = request.player_rank.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        extra_jvm_args.push(format!("-Dfpixel.rank={rank}"));
-                    }
-                    if let Some(skin_url) = request.skin_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        extra_jvm_args.push(format!("-Dfpixel.skin.url={skin_url}"));
-                    }
-                    if let Some(cape_url) = request.cape_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        extra_jvm_args.push(format!("-Dfpixel.cape.url={cape_url}"));
-                    }
-                    if let Some(skin_model) = request.skin_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        extra_jvm_args.push(format!("-Dfpixel.skin.model={skin_model}"));
-                    }
-                }
-            }
+        extra_jvm_args.push(format!("-Dfpixel.proxy.address={proxy_addr}"));
+        if let Some(api_url) = request.platform_api_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            extra_jvm_args.push(format!("-Dfpixel.platform.url={api_url}"));
+        }
+        if let Some(rank) = request.player_rank.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            extra_jvm_args.push(format!("-Dfpixel.rank={rank}"));
+        }
+        if let Some(skin_url) = request.skin_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            extra_jvm_args.push(format!("-Dfpixel.skin.url={skin_url}"));
+        }
+        if let Some(cape_url) = request.cape_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            extra_jvm_args.push(format!("-Dfpixel.cape.url={cape_url}"));
+        }
+        if let Some(skin_model) = request.skin_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            extra_jvm_args.push(format!("-Dfpixel.skin.model={skin_model}"));
         }
     }
 
@@ -1585,7 +1485,7 @@ async fn execute_launch(
     let classpath = classpath_entries.join(cp_sep);
     let mut jvm_and_game_args = build_launch_args(
         &detail.id,
-        &launch_main_class,
+        &detail.main_class,
         &classpath,
         &natives_dir,
         &instance_dir,
@@ -1896,15 +1796,9 @@ mod tests {
     }
 
     #[test]
-    fn converts_maven_coords_to_rel_path() {
-        assert_eq!(
-            maven_coords_to_rel_path("net.fabricmc:fabric-loader:0.20.1").as_deref(),
-            Some("net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar")
-        );
-        assert_eq!(
-            maven_coords_to_rel_path("org.ow2.asm:asm:9.10.1:sources").as_deref(),
-            Some("org/ow2/asm/asm/9.10.1/asm-9.10.1-sources.jar")
-        );
-        assert!(maven_coords_to_rel_path("invalid").is_none());
+    fn generates_distinct_hex_ipc_tokens() {
+        let t = generate_ipc_token();
+        assert_eq!(t.len(), 40);
+        assert!(t.chars().all(|c| c.is_ascii_hexdigit()));
     }
 }

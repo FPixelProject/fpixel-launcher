@@ -1,4 +1,4 @@
-package nl.fpixel.client;
+package nl.fpixel.loader;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import java.io.ByteArrayInputStream;
@@ -45,8 +45,6 @@ public final class PlayerSkinStore {
             String capeUrl = initialCapeUrl;
             boolean slim = initialSlim;
 
-            // Always fall back to (or verify against) the live Yggdrasil profile so saved skins
-            // survive launcher restarts even if the URL wasn't cached locally.
             if (skinUrl.isEmpty()) {
                 try {
                     Minecraft mc = Minecraft.getInstance();
@@ -123,11 +121,11 @@ public final class PlayerSkinStore {
                         capeLoaded = true;
                     }
                 } catch (Exception ex) {
-                    System.err.println("[FPixel] Failed registering showcase texture: " + ex.getMessage());
+                    System.err.println("[FPixelLoader] Failed registering showcase texture: " + ex.getMessage());
                 }
             });
         } catch (Exception ex) {
-            System.err.println("[FPixel] Failed downloading showcase texture from " + url + ": " + ex.getMessage());
+            System.err.println("[FPixelLoader] Failed downloading showcase texture from " + url + ": " + ex.getMessage());
         }
     }
 
