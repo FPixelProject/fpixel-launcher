@@ -259,6 +259,7 @@ export function Friends({
             {friends.length > 0 ? (
               <ul className="grid gap-1.5">
                 {friends.map((entry) => {
+                  const isOnline = Boolean(entry.presence?.online)
                   const inParty = Boolean(
                     party?.members.some((m) => m.fpixel_uuid === entry.fpixel_uuid),
                   )
@@ -298,8 +299,9 @@ export function Friends({
                           ) : (
                             <button
                               type="button"
-                              className={`${primary} min-h-8! px-2.5! text-xs`}
-                              disabled={busyId === `party-${entry.fpixel_uuid}`}
+                              className={`${isOnline ? primary : button} min-h-8! px-2.5! text-xs`}
+                              title={!isOnline ? 'Player is offline' : undefined}
+                              disabled={!isOnline || busyId === `party-${entry.fpixel_uuid}`}
                               onClick={async () => {
                                 setBusyId(`party-${entry.fpixel_uuid}`)
                                 try {
