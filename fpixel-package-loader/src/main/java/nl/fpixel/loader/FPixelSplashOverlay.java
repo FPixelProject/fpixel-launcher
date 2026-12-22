@@ -1,8 +1,10 @@
 package nl.fpixel.loader;
 
 import java.lang.reflect.Field;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.LoadingOverlay;
 import net.minecraft.server.packs.resources.ReloadInstance;
@@ -10,8 +12,8 @@ import net.minecraft.util.Util;
 
 /**
  * Animated FPixel v3 startup splash overlay rendered over Minecraft's LoadingOverlay.
- * Kicks off async FPixel API bootstrapping while displaying an animated isometric voxel "F"
- * emblem, glowing wordmark, live status stage, and animated ice-blue loading bar.
+ * Uses a built-in 5x7 pixel-art bitmap font via gui.fill(...) so every letter renders
+ * razor-sharp from frame 1 before Minecraft's FontManager finishes loading glyph atlases.
  */
 public final class FPixelSplashOverlay {
     private static Field reloadField;
@@ -19,6 +21,7 @@ public final class FPixelSplashOverlay {
     private static Field fadeOutStartField;
 
     private static final long START_NANOS = System.nanoTime();
+    private static final Map<Character, String[]> GLYPHS = buildGlyphs();
 
     private FPixelSplashOverlay() {}
 
@@ -75,48 +78,40 @@ public final class FPixelSplashOverlay {
         int cx = screenW / 2;
         int cy = screenH / 2 - 14;
         float pulse = 0.5f + 0.5f * (float) Math.sin(t * 2.4);
-        int glowR = 72 + (int) (pulse * 12);
+        int glowR = 78 + (int) (pulse * 12);
         gui.fillGradient(
             cx - glowR,
             cy - 48,
             cx + glowR,
             cy + 26,
-            withAlpha(0x1B3B54, alpha * (0.20f + pulse * 0.14f)),
+            withAlpha(0x1B3B54, alpha * (0.22f + pulse * 0.14f)),
             withAlpha(0x0B1320, 0.0f)
         );
 
-        // Animated isometric voxel "F" emblem (floats smoothly)
+        // Animated isometric voxel "F" emblem
         int bobY = (int) Math.round(Math.sin(t * 2.8) * 3.0);
         drawAnimatedVoxelF(gui, cx, cy - 34 + bobY, alpha, pulse);
 
-        // Wordmark: "FPixel v3"
-        Font font = mc.font;
-        String brand = "FPixel ";
-        String ver = "v3";
-        float titleScale = Math.max(2.0f, Math.min(3.2f, screenW / 220.0f));
-        float totalTitleW = (font.width(brand) + font.width(ver)) * titleScale;
-        gui.pose().pushMatrix();
-        gui.pose().translate(cx - totalTitleW / 2.0f, cy + 16.0f);
-        gui.pose().scale(titleScale, titleScale);
-        gui.text(font, brand, 0, 0, withAlpha(0xFFFFFF, alpha), false);
-        gui.text(font, ver, font.width(brand), 0, withAlpha(0x57C7FF, alpha), false);
-        gui.pose().popMatrix();
+        // Crisp built-in 5x7 pixel wordmark: "FPIXEL " (white) + "V3" (ice blue)
+        int titlePx = screenW >= 420 ? 3 : 2;
+        String brand = "FPIXEL ";
+        String ver = "V3";
+        int totalTitleW = measurePixelText(brand, titlePx) + measurePixelText(ver, titlePx);
+        int titleX = cx - totalTitleW / 2;
+        int titleY = cy + 16;
+        drawPixelText(gui, brand, titleX, titleY, titlePx, withAlpha(0xFFFFFF, alpha));
+        drawPixelText(gui, ver, titleX + measurePixelText(brand, titlePx), titleY, titlePx, withAlpha(0x57C7FF, alpha));
 
-        // Subtitle: "NATIVE RUNTIME · API v3"
-        String subtitle = "NATIVE RUNTIME · API v3";
-        float subScale = 0.8f;
-        float subW = font.width(subtitle) * subScale;
-        gui.pose().pushMatrix();
-        gui.pose().translate(cx - subW / 2.0f, cy + 16.0f + titleScale * 10.5f);
-        gui.pose().scale(subScale, subScale);
-        gui.text(font, subtitle, 0, 0, withAlpha(0x8CA2B8, alpha), false);
-        gui.pose().popMatrix();
+        // Subtitle: "NATIVE RUNTIME · API V3"
+        String subtitle = "NATIVE RUNTIME · API V3";
+        int subW = measurePixelText(subtitle, 1);
+        drawPixelText(gui, subtitle, cx - subW / 2, titleY + 7 * titlePx + 7, 1, withAlpha(0x8CA2B8, alpha));
 
         // Bottom loading bar track
         int barW = Math.max(180, Math.min(360, screenW - 80));
         int barH = 10;
         int barX = cx - barW / 2;
-        int barY = Math.min(screenH - 42, cy + 72);
+        int barY = Math.min(screenH - 42, cy + 76);
 
         gui.fill(barX - 1, barY - 1, barX + barW + 1, barY + barH + 1, withAlpha(0x393E4A, alpha));
         gui.fill(barX, barY, barX + barW, barY + barH, withAlpha(0x101217, alpha));
@@ -142,29 +137,112 @@ public final class FPixelSplashOverlay {
             }
         }
 
-        // Live stage label (left) and percentage (right)
+        // Live stage label (left) and percentage (right) rendered with built-in bitmap font
         String stage = FPixelClientRuntime.getBootstrapStage();
         if (!reloadDone && bootProgress >= 1.0f) {
-            stage = "Loading Minecraft 26.3 resources...";
+            stage = "LOADING MINECRAFT 26.3 RESOURCES...";
         } else if (reloadDone && bootProgress >= 1.0f) {
-            stage = "Ready";
+            stage = "READY";
         }
-        int pct = Math.round(combined * 100.0f);
-        String pctText = pct + "%";
+        String stageUpper = stage.toUpperCase(Locale.ROOT);
+        String pctText = Math.round(combined * 100.0f) + "%";
+        int pctW = measurePixelText(pctText, 1);
 
-        float metaScale = 0.8f;
-        gui.pose().pushMatrix();
-        gui.pose().translate((float) barX, (float) (barY - 12));
-        gui.pose().scale(metaScale, metaScale);
-        gui.text(font, stage, 0, 0, withAlpha(0xC5D2E0, alpha), false);
-        gui.pose().popMatrix();
+        // Clamp stage text so it never collides with percentage
+        int maxStageW = Math.max(30, barW - pctW - 10);
+        while (stageUpper.length() > 3 && measurePixelText(stageUpper, 1) > maxStageW) {
+            stageUpper = stageUpper.substring(0, stageUpper.length() - 1);
+        }
 
-        float pctW = font.width(pctText) * metaScale;
-        gui.pose().pushMatrix();
-        gui.pose().translate(barX + barW - pctW, (float) (barY - 12));
-        gui.pose().scale(metaScale, metaScale);
-        gui.text(font, pctText, 0, 0, withAlpha(0x57C7FF, alpha), false);
-        gui.pose().popMatrix();
+        drawPixelText(gui, stageUpper, barX, barY - 11, 1, withAlpha(0xC5D2E0, alpha));
+        drawPixelText(gui, pctText, barX + barW - pctW, barY - 11, 1, withAlpha(0x57C7FF, alpha));
+    }
+
+    private static int measurePixelText(String text, int px) {
+        if (text == null || text.isEmpty()) {
+            return 0;
+        }
+        return text.length() * (6 * px) - px;
+    }
+
+    private static void drawPixelText(
+        GuiGraphicsExtractor gui,
+        String text,
+        int x,
+        int y,
+        int px,
+        int argb
+    ) {
+        if (text == null || text.isEmpty() || ((argb >>> 24) & 0xFF) == 0) {
+            return;
+        }
+        int cx = x;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = Character.toUpperCase(text.charAt(i));
+            String[] rows = GLYPHS.get(ch);
+            if (rows != null) {
+                for (int r = 0; r < rows.length; r++) {
+                    String row = rows[r];
+                    for (int c = 0; c < row.length(); c++) {
+                        if (row.charAt(c) == '#') {
+                            int gx = cx + c * px;
+                            int gy = y + r * px;
+                            gui.fill(gx, gy, gx + px, gy + px, argb);
+                        }
+                    }
+                }
+            }
+            cx += 6 * px;
+        }
+    }
+
+    private static Map<Character, String[]> buildGlyphs() {
+        Map<Character, String[]> m = new HashMap<>();
+        m.put('A', new String[]{" ### ", "#   #", "#   #", "#####", "#   #", "#   #", "#   #"});
+        m.put('B', new String[]{"#### ", "#   #", "#   #", "#### ", "#   #", "#   #", "#### "});
+        m.put('C', new String[]{" ####", "#    ", "#    ", "#    ", "#    ", "#    ", " ####"});
+        m.put('D', new String[]{"#### ", "#   #", "#   #", "#   #", "#   #", "#   #", "#### "});
+        m.put('E', new String[]{"#####", "#    ", "#    ", "#### ", "#    ", "#    ", "#####"});
+        m.put('F', new String[]{"#####", "#    ", "#    ", "#### ", "#    ", "#    ", "#    "});
+        m.put('G', new String[]{" ####", "#    ", "#    ", "# ###", "#   #", "#   #", " ####"});
+        m.put('H', new String[]{"#   #", "#   #", "#   #", "#####", "#   #", "#   #", "#   #"});
+        m.put('I', new String[]{" ### ", "  #  ", "  #  ", "  #  ", "  #  ", "  #  ", " ### "});
+        m.put('J', new String[]{"  ###", "   # ", "   # ", "   # ", "#  # ", "#  # ", " ##  "});
+        m.put('K', new String[]{"#   #", "#  # ", "# #  ", "##   ", "# #  ", "#  # ", "#   #"});
+        m.put('L', new String[]{"#    ", "#    ", "#    ", "#    ", "#    ", "#    ", "#####"});
+        m.put('M', new String[]{"#   #", "## ##", "# # #", "#   #", "#   #", "#   #", "#   #"});
+        m.put('N', new String[]{"#   #", "##  #", "# # #", "#  ##", "#   #", "#   #", "#   #"});
+        m.put('O', new String[]{" ### ", "#   #", "#   #", "#   #", "#   #", "#   #", " ### "});
+        m.put('P', new String[]{"#### ", "#   #", "#   #", "#### ", "#    ", "#    ", "#    "});
+        m.put('Q', new String[]{" ### ", "#   #", "#   #", "#   #", "# # #", "#  # ", " ## #"});
+        m.put('R', new String[]{"#### ", "#   #", "#   #", "#### ", "# #  ", "#  # ", "#   #"});
+        m.put('S', new String[]{" ####", "#    ", "#    ", " ### ", "    #", "    #", "#### "});
+        m.put('T', new String[]{"#####", "  #  ", "  #  ", "  #  ", "  #  ", "  #  ", "  #  "});
+        m.put('U', new String[]{"#   #", "#   #", "#   #", "#   #", "#   #", "#   #", " ### "});
+        m.put('V', new String[]{"#   #", "#   #", "#   #", "#   #", "#   #", " # # ", "  #  "});
+        m.put('W', new String[]{"#   #", "#   #", "#   #", "#   #", "# # #", "## ##", "#   #"});
+        m.put('X', new String[]{"#   #", "#   #", " # # ", "  #  ", " # # ", "#   #", "#   #"});
+        m.put('Y', new String[]{"#   #", "#   #", " # # ", "  #  ", "  #  ", "  #  ", "  #  "});
+        m.put('Z', new String[]{"#####", "    #", "   # ", "  #  ", " #   ", "#    ", "#####"});
+        m.put('0', new String[]{" ### ", "#  ##", "# # #", "# # #", "##  #", "#   #", " ### "});
+        m.put('1', new String[]{"  #  ", " ##  ", "  #  ", "  #  ", "  #  ", "  #  ", " ### "});
+        m.put('2', new String[]{" ### ", "#   #", "    #", "  ## ", " #   ", "#    ", "#####"});
+        m.put('3', new String[]{"#### ", "    #", "    #", " ### ", "    #", "    #", "#### "});
+        m.put('4', new String[]{"   # ", "  ## ", " # # ", "#  # ", "#####", "   # ", "   # "});
+        m.put('5', new String[]{"#####", "#    ", "#### ", "    #", "    #", "#   #", " ### "});
+        m.put('6', new String[]{" ### ", "#    ", "#### ", "#   #", "#   #", "#   #", " ### "});
+        m.put('7', new String[]{"#####", "    #", "   # ", "  #  ", " #   ", " #   ", " #   "});
+        m.put('8', new String[]{" ### ", "#   #", "#   #", " ### ", "#   #", "#   #", " ### "});
+        m.put('9', new String[]{" ### ", "#   #", "#   #", " ####", "    #", "    #", " ### "});
+        m.put('%', new String[]{"##  #", "## # ", "  #  ", " #   ", "# ## ", "# ## ", "     "});
+        m.put('.', new String[]{"     ", "     ", "     ", "     ", "     ", " ##  ", " ##  "});
+        m.put('·', new String[]{"     ", "     ", "  #  ", " ### ", "  #  ", "     ", "     "});
+        m.put('-', new String[]{"     ", "     ", "     ", " ### ", "     ", "     ", "     "});
+        m.put('/', new String[]{"    #", "   # ", "   # ", "  #  ", " #   ", " #   ", "#    "});
+        m.put(':', new String[]{"     ", " ##  ", " ##  ", "     ", " ##  ", " ##  ", "     "});
+        m.put('&', new String[]{" ##  ", "#  # ", " ##  ", " # # ", "#   #", "#  # ", " ## #"});
+        m.put(' ', new String[]{"     ", "     ", "     ", "     ", "     ", "     ", "     "});
+        return m;
     }
 
     private static void drawAnimatedVoxelF(
@@ -174,7 +252,6 @@ public final class FPixelSplashOverlay {
         float alpha,
         float pulse
     ) {
-        // Pixel-crisp 4x5 voxel "F" emblem with isometric bevel & pulsing ice highlight
         int cell = 8;
         int startX = cx - 16;
         int startY = cy;
@@ -186,14 +263,12 @@ public final class FPixelSplashOverlay {
             {0, 4}
         };
 
-        // Soft drop shadow
         for (int[] b : blocks) {
             int x = startX + b[0] * cell;
             int y = startY + b[1] * cell;
             gui.fill(x + 2, y + 3, x + cell + 2, y + cell + 3, withAlpha(0x030508, alpha * 0.55f));
         }
 
-        // Voxel faces (purple -> magenta gradient + animated ice highlight edge)
         for (int[] b : blocks) {
             int x = startX + b[0] * cell;
             int y = startY + b[1] * cell;
@@ -204,9 +279,7 @@ public final class FPixelSplashOverlay {
             gui.fill(x, y, x + cell, y + cell, withAlpha(faceColor, alpha));
             gui.fill(x, y, x + cell, y + 2, withAlpha(topColor, alpha));
             gui.fill(x + cell - 2, y + 2, x + cell, y + cell, withAlpha(sideColor, alpha));
-            // Subtle crisp border
             gui.fill(x, y + cell - 1, x + cell, y + cell, withAlpha(0x28133B, alpha));
-            // Pulsing ice accent on top-right tip of the F
             if ((b[0] == 3 && b[1] == 0) || (b[0] == 2 && b[1] == 2)) {
                 gui.fill(x + cell - 2, y, x + cell, y + 2, withAlpha(0x57C7FF, alpha * (0.45f + pulse * 0.55f)));
             }
