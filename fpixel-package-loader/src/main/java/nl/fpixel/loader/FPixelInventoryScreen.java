@@ -41,13 +41,9 @@ public class FPixelInventoryScreen extends InventoryScreen {
         // Dark atmospheric dim behind the inventory frame
         gui.fillGradient(0, 0, this.width, this.height, COL_BACKDROP_TOP, COL_BACKDROP_BOT);
 
-        // When the Recipe Book opens, Minecraft shifts leftPos right by 77px.
-        // Tighten our left padding so the Dark Mode Recipe Book panel sits flush without overlapping our border.
-        boolean recipeOpen = isRecipeBookOpen();
-        int leftPad = recipeOpen ? 2 : FRAME_PAD_X;
-        int x = this.leftPos - leftPad;
+        int x = this.leftPos - FRAME_PAD_X;
         int y = this.topPos - FRAME_PAD_TOP;
-        int w = this.imageWidth + leftPad + FRAME_PAD_X;
+        int w = this.imageWidth + FRAME_PAD_X * 2;
         int h = this.imageHeight + FRAME_PAD_TOP + FRAME_PAD_BOT;
 
         // Outer Default Dark Mode panel with subtle top ice highlight
@@ -152,14 +148,9 @@ public class FPixelInventoryScreen extends InventoryScreen {
         gui.pose().popMatrix();
     }
 
-    private boolean isRecipeBookOpen() {
-        return this.leftPos > (this.width - this.imageWidth) / 2 + 8;
-    }
-
     @Override
     protected boolean hasClickedOutside(double mouseX, double mouseY, int left, int top) {
-        int leftPad = isRecipeBookOpen() ? 2 : FRAME_PAD_X;
-        boolean outsideFrame = mouseX < left - leftPad
+        boolean outsideFrame = mouseX < left - FRAME_PAD_X
             || mouseY < top - FRAME_PAD_TOP
             || mouseX >= left + this.imageWidth + FRAME_PAD_X
             || mouseY >= top + this.imageHeight + FRAME_PAD_BOT;

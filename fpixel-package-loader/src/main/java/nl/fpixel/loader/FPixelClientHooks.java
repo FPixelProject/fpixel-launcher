@@ -8,6 +8,8 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.components.toasts.SystemToast;
+import net.minecraft.client.gui.components.toasts.Toast;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -20,6 +22,7 @@ import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.world.inventory.Slot;
 
 /**
  * Runtime hook entrypoints invoked by our pure-ASM FPixelClassTransformer.
@@ -36,7 +39,12 @@ public final class FPixelClientHooks {
     private static Field topPosField;
     private static Field imageWidthField;
     private static Field imageHeightField;
+    private static Field hoveredSlotField;
     private static Field recipeBookField;
+    private static Field rbWidthField;
+    private static Field rbHeightField;
+    private static Field rbXOffsetField;
+    private static Field rbWidthTooNarrowField;
 
     private FPixelClientHooks() {}
 
@@ -110,7 +118,7 @@ public final class FPixelClientHooks {
 
             boolean recipeOpen = screen instanceof AbstractRecipeBookScreen<?>
                 && leftPos > (screen.width - imageWidth) / 2 + 8;
-            int leftPad = recipeOpen ? 2 : GENERIC_FRAME_PAD_X;
+            int leftPad = GENERIC_FRAME_PAD_X;
             int x = leftPos - leftPad;
             int y = topPos - GENERIC_FRAME_PAD_TOP;
             int w = imageWidth + leftPad + GENERIC_FRAME_PAD_X;
@@ -144,8 +152,122 @@ public final class FPixelClientHooks {
                 topPos + imageHeight + 7,
                 w - 20
             );
+            // Keep local variable used for clarity
+            if (recipeOpen) {
+                gui.fill(x + 1, y + 1, x + 2, y + h - 1, 0x1A57C7FF);
+            }
         } catch (ReflectiveOperationException ignored) {
         }
+    }
+
+    /**
+     * Draws crisp recessed dark voxel boxes for every active slot in non-custom
+     * interactable block screens (Furnace, Crafting Table, Smithing, Grindstone, etc.)
+     * right after AbstractContainerScreen translates the pose by (leftPos, topPos).
+     */
+    public static void onBeforeContainerSlots(
+        AbstractContainerScreen<?> screen,
+        GuiGraphicsExtractor gui,
+        int mouseX,
+        int mouseY
+    ) {
+        if (screen instanceof FPixelInventoryScreen
+            || screen instanceof FPixelContainerScreen
+            || screen instanceof FPixelShulkerBoxScreen
+            || screen instanceof CreativeModeInventoryScreen) {
+            return;
+        }
+        try {
+            ensureContainerFields();
+            int imageWidth = imageWidthField.getInt(screen);
+            int imageHeight = imageHeightField.getInt(screen);
+            Slot hovered = (Slot) hoveredSlotField.get(screen);
+
+            // Subtle divider between 3x9 player inventory and hotbar
+            gui.fill(6, imageHeight - 27, imageWidth - 6, imageHeight - 26, FPixelContainerScreen.COL_SUB_BORDER);
+
+            for (Slot slot : screen.getMenu().slots) {
+                if (!slot.isActive()) {
+                    continue;
+                }
+                int sx = slot.x - 1;
+                int sy = slot.y - 1;
+                boolean isHovered = hovered == slot;
+                gui.fill(sx, sy, sx + 18, sy + 18, isHovered ? 0xFF1A2633 : FPixelContainerScreen.COL_SLOT_BG);
+                FPixelContainerScreen.drawOutline(
+                    gui,
+                    sx,
+                    sy,
+                    18,
+                    18,
+                    isHovered ? FPixelContainerScreen.COL_ICE : FPixelContainerScreen.COL_SLOT_BORDER
+                );
+                gui.fill(sx + 1, sy + 1, sx + 17, sy + 2, isHovered ? 0x4457C7FF : FPixelContainerScreen.COL_SLOT_TOP);
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+
+    /**
+     * Adds a clean ~12px gap between the Recipe Book panel and the Inventory/Block panel.
+     */
+    public static int adjustRecipeBookScreenX(int vanillaLeftPos, RecipeBookComponent<?> component) {
+        try {
+            ensureRecipeBookFields();
+            boolean narrow = rbWidthTooNarrowField.getBoolean(component);
+            if (component.isVisible() && !narrow) {
+                return vanillaLeftPos + 12;
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return vanillaLeftPos;
+    }
+
+    /**
+     * Renders a height-matched FPixel v3 Default Dark Mode outer frame & header bar
+     * behind the Recipe Book so it aligns top-to-bottom with the Inventory/Furnace panel.
+     */
+    public static void onBeforeRecipeBookRender(RecipeBookComponent<?> component, GuiGraphicsExtractor gui) {
+        if (!component.isVisible()) {
+            return;
+        }
+        try {
+            ensureRecipeBookFields();
+            int rbWidth = rbWidthField.getInt(component);
+            int rbHeight = rbHeightField.getInt(component);
+            int xOffset = rbXOffsetField.getInt(component);
+
+            int xOrigin = (rbWidth - 147) / 2 - xOffset;
+            int yOrigin = (rbHeight - 166) / 2;
+
+            int x = xOrigin - 2;
+            int y = yOrigin - GENERIC_FRAME_PAD_TOP;
+            int w = 151;
+            int h = 166 + GENERIC_FRAME_PAD_TOP + GENERIC_FRAME_PAD_BOT;
+
+            gui.fill(x, y, x + w, y + h, FPixelContainerScreen.COL_PANEL);
+            FPixelContainerScreen.drawOutline(gui, x, y, w, h, FPixelContainerScreen.COL_PANEL_BORDER);
+            gui.fill(x + 1, y + 1, x + w - 1, y + 2, 0x3357C7FF);
+
+            // Crisp ice-blue book icon + "Recipe Book" header + divider
+            int iconX = x + 10;
+            int iconY = y + 8;
+            FPixelContainerScreen.drawOutline(gui, iconX, iconY, 9, 9, FPixelContainerScreen.COL_ICE);
+            gui.fill(iconX + 2, iconY + 1, iconX + 3, iconY + 8, FPixelContainerScreen.COL_ICE);
+            Font font = Minecraft.getInstance().font;
+            gui.text(font, "Recipe Book", x + 24, y + 8, FPixelContainerScreen.COL_TEXT, false);
+            gui.fill(x + 8, y + 21, x + w - 8, y + 22, FPixelContainerScreen.COL_SUB_BORDER);
+        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+
+    /**
+     * Suppresses Minecraft's false "Chat messages can't be verified" toast on FPixel's
+     * self-hosted Yggdrasil network.
+     */
+    public static boolean shouldSuppressToast(Toast toast) {
+        return toast instanceof SystemToast st
+            && st.getToken() == SystemToast.SystemToastId.UNSECURE_SERVER_WARNING;
     }
 
     /**
@@ -188,13 +310,34 @@ public final class FPixelClientHooks {
         Field tp = AbstractContainerScreen.class.getDeclaredField("topPos");
         Field iw = AbstractContainerScreen.class.getDeclaredField("imageWidth");
         Field ih = AbstractContainerScreen.class.getDeclaredField("imageHeight");
+        Field hs = AbstractContainerScreen.class.getDeclaredField("hoveredSlot");
         lp.setAccessible(true);
         tp.setAccessible(true);
         iw.setAccessible(true);
         ih.setAccessible(true);
+        hs.setAccessible(true);
         leftPosField = lp;
         topPosField = tp;
         imageWidthField = iw;
         imageHeightField = ih;
+        hoveredSlotField = hs;
+    }
+
+    private static synchronized void ensureRecipeBookFields() throws ReflectiveOperationException {
+        if (rbWidthField != null) {
+            return;
+        }
+        Field w = RecipeBookComponent.class.getDeclaredField("width");
+        Field h = RecipeBookComponent.class.getDeclaredField("height");
+        Field xo = RecipeBookComponent.class.getDeclaredField("xOffset");
+        Field wn = RecipeBookComponent.class.getDeclaredField("widthTooNarrow");
+        w.setAccessible(true);
+        h.setAccessible(true);
+        xo.setAccessible(true);
+        wn.setAccessible(true);
+        rbWidthField = w;
+        rbHeightField = h;
+        rbXOffsetField = xo;
+        rbWidthTooNarrowField = wn;
     }
 }
