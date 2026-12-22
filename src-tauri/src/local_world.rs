@@ -103,6 +103,7 @@ pub fn render_server_properties(request: &LocalWorldStartRequest, port: u16) -> 
         "server-ip=127.0.0.1".to_string(),
         format!("server-port={port}"),
         "online-mode=false".to_string(),
+        "enforce-secure-profile=false".to_string(),
         "white-list=false".to_string(),
         "enforce-whitelist=false".to_string(),
         "level-name=world".to_string(),
@@ -629,6 +630,7 @@ mod tests {
         );
         assert!(survival.contains("server-ip=127.0.0.1"));
         assert!(survival.contains("server-port=25570"));
+        assert!(survival.contains("enforce-secure-profile=false"));
         assert!(survival.contains("gamemode=survival"));
         assert!(survival.contains("difficulty=hard"));
         assert!(survival.contains("level-seed=67676969"));
