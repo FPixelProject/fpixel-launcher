@@ -200,6 +200,8 @@ export default function App() {
     incoming: [],
     outgoing: [],
   })
+  const seenGuestInviteIdsRef = useRef<Set<string>>(new Set())
+  const guestInvitesSeededRef = useRef(false)
   const [newSoloName, setNewSoloName] = useState('')
   const [newSoloTemplate, setNewSoloTemplate] = useState<'survival_base' | 'creative_plot' | 'void_arena'>('survival_base')
   const [newSoloSeed, setNewSoloSeed] = useState('')
@@ -336,6 +338,8 @@ export default function App() {
       if (!session || session.profile.isOfflinePreview) {
         setFriendCounts({ friends: 0, incoming: 0 })
         setGuestInvites({ incoming: [], outgoing: [] })
+        seenGuestInviteIdsRef.current.clear()
+        guestInvitesSeededRef.current = false
         setPlayerSkin({ skinUrl: '', capeUrl: '', slim: false })
       }
       return
@@ -393,6 +397,24 @@ export default function App() {
             }
           })
           .catch(() => {})
+        platformApi
+          .getGuestInvites(tok)
+          .then((res) => {
+            if (!active) return
+            setGuestInvites({ incoming: res.incoming, outgoing: res.outgoing })
+            if (!guestInvitesSeededRef.current) {
+              res.incoming.forEach((inv) => seenGuestInviteIdsRef.current.add(inv.invite_id))
+              guestInvitesSeededRef.current = true
+            } else {
+              for (const inv of res.incoming) {
+                if (!seenGuestInviteIdsRef.current.has(inv.invite_id)) {
+                  seenGuestInviteIdsRef.current.add(inv.invite_id)
+                  notify(`${inv.host_username || 'A friend'} invited you to ${inv.world_name}!`)
+                }
+              }
+            }
+          })
+          .catch(() => {})
       }
       syncSocial(token)
       socialInterval = window.setInterval(() => {
@@ -400,20 +422,12 @@ export default function App() {
           if (!active) return
           syncSocial(refreshed.accessToken)
         })
-      }, 15000)
+      }, 5000)
       platformApi
         .getCloudWorlds(token)
         .then((res) => {
           if (active) {
             setWorlds(res.worlds.map(mapCloudWorldApi))
-          }
-        })
-        .catch(() => {})
-      platformApi
-        .getGuestInvites(token)
-        .then((res) => {
-          if (active) {
-            setGuestInvites({ incoming: res.incoming, outgoing: res.outgoing })
           }
         })
         .catch(() => {})
@@ -1088,7 +1102,7 @@ export default function App() {
       const launched = await launchMinecraft({
         worldName: invite.world_name,
         connectAddress: targetAddr,
-        readinessAddress: res.world.connect_address || undefined,
+        readinessAddress: targetAddr,
         username: user.username,
         fpixelUuid: user.fpixel_uuid,
         accessToken: session.accessToken,
@@ -1168,14 +1182,17 @@ export default function App() {
           <span className="hidden sm:inline-flex">
             <Online online={platformOnline} />
           </span>
-          {(partyState !== null || incomingPartyInvites.length > 0) && (
+          {(partyState !== null || incomingPartyInvites.length > 0 || guestInvites.incoming.length > 0) && (
             <div className="relative">
               <button
                 className={`${button} ${partyOpen ? 'border-ice text-ice' : ''}`}
                 onClick={() => {
                   const next = !partyOpen
                   setPartyOpen(next)
-                  if (next) void refreshPartyState()
+                  if (next) {
+                    void refreshPartyState()
+                    void refreshGuestInvites()
+                  }
                 }}
                 aria-expanded={partyOpen}
                 aria-label="Toggle Party Menu"
@@ -1185,12 +1202,12 @@ export default function App() {
                 <span className={`font-mono text-xs ${partyState ? 'text-online' : 'text-muted'}`}>
                   {partyState ? `${partyState.members.length}/${partyState.max_members}` : '0/8'}
                 </span>
-                {incomingPartyInvites.length > 0 && (
+                {incomingPartyInvites.length + guestInvites.incoming.length > 0 && (
                   <span
                     className="border border-[#72532b] bg-[#322719] px-1 font-mono text-[10px] font-bold text-gold"
-                    title={`${incomingPartyInvites.length} incoming party invite(s)`}
+                    title={`${incomingPartyInvites.length} party invite(s), ${guestInvites.incoming.length} world invite(s)`}
                   >
-                    +{incomingPartyInvites.length}
+                    +{incomingPartyInvites.length + guestInvites.incoming.length}
                   </span>
                 )}
                 <Icon
@@ -1218,11 +1235,17 @@ export default function App() {
                     currentUserUuid={user.fpixel_uuid}
                     party={partyState}
                     incomingInvites={incomingPartyInvites}
+                    incomingGuestInvites={guestInvites.incoming}
                     onAcceptInvite={handleAcceptPartyInvite}
                     onDeclineInvite={handleDeclinePartyInvite}
                     onCancelInvite={handleCancelPartyInvite}
                     onKickMember={handleKickPartyMember}
                     onLeaveParty={handleLeaveParty}
+                    onJoinGuestInvite={(inv) => {
+                      setPartyOpen(false)
+                      void handleJoinGuestInvite(inv)
+                    }}
+                    onDeclineGuestInvite={(inv) => void handleRevokeGuestInvite(inv)}
                     onOpenFriends={() => {
                       setPartyOpen(false)
                       setFriends(true)
@@ -1232,18 +1255,25 @@ export default function App() {
               )}
             </div>
           )}
-          <button className={button} onClick={() => setFriends(true)} aria-label="Open Friends List">
+          <button
+            className={button}
+            onClick={() => {
+              setFriends(true)
+              void refreshGuestInvites()
+            }}
+            aria-label="Open Friends List"
+          >
             <Icon name="people" size={16} className="text-ice" />
             <span className="hidden xl:inline">Friends</span>
             <span className={`font-mono text-xs ${friendCounts.friends > 0 ? 'text-online' : 'text-muted'}`}>
               {friendCounts.friends}
             </span>
-            {friendCounts.incoming > 0 && (
+            {friendCounts.incoming + guestInvites.incoming.length > 0 && (
               <span
                 className="border border-[#72532b] bg-[#322719] px-1 font-mono text-[10px] font-bold text-gold"
-                title={`${friendCounts.incoming} incoming friend request(s)`}
+                title={`${friendCounts.incoming} friend request(s), ${guestInvites.incoming.length} world invite(s)`}
               >
-                +{friendCounts.incoming}
+                +{friendCounts.incoming + guestInvites.incoming.length}
               </span>
             )}
           </button>

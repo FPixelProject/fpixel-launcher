@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { button, primary } from '../../lib/styles'
-import type { PartyIncomingInvite, PartyState } from '../../lib/types'
+import type { GuestInvite, PartyIncomingInvite, PartyState } from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
 import { Icon } from '../ui/Icon'
 
@@ -13,21 +13,27 @@ export function Party({
   currentUserUuid,
   party,
   incomingInvites,
+  incomingGuestInvites = [],
   onAcceptInvite,
   onDeclineInvite,
   onCancelInvite,
   onKickMember,
   onLeaveParty,
+  onJoinGuestInvite,
+  onDeclineGuestInvite,
   onOpenFriends,
 }: {
   currentUserUuid: string
   party: PartyState | null
   incomingInvites: PartyIncomingInvite[]
+  incomingGuestInvites?: GuestInvite[]
   onAcceptInvite: (partyId: string) => Promise<void>
   onDeclineInvite: (partyId: string) => Promise<void>
   onCancelInvite: (partyId: string, targetUuid: string) => Promise<void>
   onKickMember: (targetUuid: string, name: string) => Promise<void>
   onLeaveParty: () => Promise<void>
+  onJoinGuestInvite?: (invite: GuestInvite) => void
+  onDeclineGuestInvite?: (invite: GuestInvite) => void
   onOpenFriends: () => void
 }) {
   const [busyKey, setBusyKey] = useState('')
@@ -35,6 +41,47 @@ export function Party({
 
   return (
     <div className="grid gap-3">
+      {incomingGuestInvites.length > 0 && (
+        <section aria-label="Incoming World Invites" className="grid gap-1.5">
+          <h3 className="flex items-center gap-2 text-xs font-bold tracking-wide text-ice uppercase">
+            <span className="size-2 bg-ice" />
+            Incoming World Invites ({incomingGuestInvites.length})
+          </h3>
+          {incomingGuestInvites.map((inv) => (
+            <div key={inv.invite_id} className="recess grid gap-2 bg-[#132635] p-2.5 text-sm">
+              <div className="min-w-0 truncate">
+                <strong className="text-white">{inv.host_username || 'Friend'}</strong>{' '}
+                <span className="text-xs text-muted">→</span>{' '}
+                <strong className="text-ice">{inv.world_name}</strong>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  className={`${primary} min-h-8! text-xs`}
+                  disabled={busyKey === `gjoin-${inv.invite_id}`}
+                  onClick={() => onJoinGuestInvite?.(inv)}
+                >
+                  Join World
+                </button>
+                <button
+                  className={`${button} min-h-8! text-xs`}
+                  disabled={busyKey === `gdec-${inv.invite_id}`}
+                  onClick={async () => {
+                    setBusyKey(`gdec-${inv.invite_id}`)
+                    try {
+                      await onDeclineGuestInvite?.(inv)
+                    } finally {
+                      setBusyKey('')
+                    }
+                  }}
+                >
+                  Decline
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+
       {incomingInvites.length > 0 && (
         <section aria-label="Incoming Party Invites" className="grid gap-1.5">
           <h3 className="flex items-center gap-2 text-xs font-bold tracking-wide text-gold uppercase">
