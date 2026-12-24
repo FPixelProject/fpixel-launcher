@@ -1,6 +1,6 @@
 [package]
 name = "fpixel-launcher"
-version = "1.0.0-canary.1"
+version = "1.0.0-canary.2"
 description = "FPixel v3 Desktop Launcher"
 authors = ["FPixelProject"]
 edition = "2021"
