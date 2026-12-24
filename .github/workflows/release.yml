@@ -19,6 +19,15 @@ on:
         description: 'Release tag (e.g. v1.0.0-canary.1, v1.0.0-beta.3, v1.0.0)'
         required: false
         type: string
+      macos_runner:
+        description: 'macOS runner label (switch if a pool is congested)'
+        required: false
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-latest
+          - macos-15-intel
 
 permissions:
   contents: write
@@ -42,6 +51,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_CHANNEL: ${{ github.event.inputs.channel }}
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          INPUT_MACOS_RUNNER: ${{ github.event.inputs.macos_runner }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           TAG="${INPUT_TAG:-$REF_NAME}"
@@ -51,6 +61,7 @@ jobs:
           fi
 
           VERSION="${TAG#v}"
+          MACOS_RUNNER="${INPUT_MACOS_RUNNER:-macos-15}"
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_CHANNEL" ]; then
             CHANNEL="$INPUT_CHANNEL"
@@ -66,17 +77,17 @@ jobs:
             PRERELEASE="true"
             RELEASE_NAME="FPixel v3 Launcher ${TAG} (Canary)"
             RELEASE_BODY="Automated **Canary** installer build for FPixel v3 Launcher (macOS Apple Silicon aarch64 & Windows AMD64 x86_64)."
-            MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"}]}'
+            MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"'"$MACOS_RUNNER"'","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"}]}'
           elif [ "$CHANNEL" = "beta" ]; then
             PRERELEASE="true"
             RELEASE_NAME="FPixel v3 Launcher ${TAG} (Beta)"
             RELEASE_BODY="Automated **Beta** installer build for FPixel v3 Launcher (macOS Apple Silicon/Intel, Windows AMD64, Linux x86_64)."
-            MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"macOS Intel (x86_64)","platform":"macos-latest","args":"--target x86_64-apple-darwin","rust_targets":"x86_64-apple-darwin"},{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"},{"name":"Linux x86_64","platform":"ubuntu-22.04","args":"","rust_targets":""}]}'
+            MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"'"$MACOS_RUNNER"'","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"macOS Intel (x86_64)","platform":"'"$MACOS_RUNNER"'","args":"--target x86_64-apple-darwin","rust_targets":"x86_64-apple-darwin"},{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"},{"name":"Linux x86_64","platform":"ubuntu-22.04","args":"","rust_targets":""}]}'
           else
             PRERELEASE="false"
             RELEASE_NAME="FPixel v3 Launcher ${TAG}"
             RELEASE_BODY="Automated **Stable** installer build for FPixel v3 Launcher (macOS Apple Silicon/Intel, Windows AMD64, Linux x86_64)."
-            MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"macOS Intel (x86_64)","platform":"macos-latest","args":"--target x86_64-apple-darwin","rust_targets":"x86_64-apple-darwin"},{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"},{"name":"Linux x86_64","platform":"ubuntu-22.04","args":"","rust_targets":""}]}'
+            MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"'"$MACOS_RUNNER"'","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"macOS Intel (x86_64)","platform":"'"$MACOS_RUNNER"'","args":"--target x86_64-apple-darwin","rust_targets":"x86_64-apple-darwin"},{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"},{"name":"Linux x86_64","platform":"ubuntu-22.04","args":"","rust_targets":""}]}'
           fi
 
           {
@@ -94,6 +105,7 @@ jobs:
   publish-tauri:
     name: Build (${{ needs.prepare.outputs.channel }}) - ${{ matrix.name }}
     needs: prepare
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
