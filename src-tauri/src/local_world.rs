@@ -186,7 +186,58 @@ fn collect_jar_paths(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn resolve_server_runtime_agent(app: &AppHandle) -> Result<PathBuf, String> {
+fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+pub fn clean_path_for_jvm(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    PathBuf::from(strip_windows_verbatim_prefix(&raw))
+}
+
+fn jvm_arg_path(path: &Path) -> String {
+    let cleaned = clean_path_for_jvm(path);
+    let raw = cleaned.to_string_lossy();
+    if cfg!(target_os = "windows") || raw.contains('\\') {
+        raw.replace('\\', "/")
+    } else {
+        raw.to_string()
+    }
+}
+
+pub fn render_classpath_argfile(classpath: &str) -> String {
+    let escaped = classpath.replace('"', r#"\""#);
+    format!("-cp\n\"{escaped}\"\n")
+}
+
+fn read_startup_log_tail(log_path: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(log_path).ok()?;
+    let lines: Vec<&str> = content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let start = lines.len().saturating_sub(8);
+    let joined = lines[start..].join(" | ");
+    let tail = if joined.chars().count() > 600 {
+        let skip = joined.chars().count() - 600;
+        joined.chars().skip(skip).collect::<String>()
+    } else {
+        joined
+    };
+    Some(tail)
+}
+
+fn resolve_server_runtime_agent(app: &AppHandle, app_data_dir: &Path) -> Result<PathBuf, String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(res_dir) = app.path().resource_dir() {
         candidates.push(res_dir.join("resources").join("fpixel-server-runtime.jar"));
@@ -197,12 +248,31 @@ fn resolve_server_runtime_agent(app: &AppHandle) -> Result<PathBuf, String> {
             .join("resources")
             .join("fpixel-server-runtime.jar"),
     );
+
+    let mut found: Option<PathBuf> = None;
     for src in candidates {
         if src.is_file() {
-            return Ok(src);
+            found = Some(src);
+            break;
         }
     }
-    Err("Bundled fpixel-server-runtime.jar was not found.".to_string())
+    let src = found.ok_or_else(|| "Bundled fpixel-server-runtime.jar was not found.".to_string())?;
+
+    let cache_dir = app_data_dir.join("server-cache");
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|e| format!("Failed to create server-cache directory: {e}"))?;
+    let dest = cache_dir.join("fpixel-server-runtime.jar");
+
+    let needs_copy = match (std::fs::metadata(&src), std::fs::metadata(&dest)) {
+        (Ok(sm), Ok(dm)) => sm.len() != dm.len() || dm.len() == 0,
+        _ => true,
+    };
+    if needs_copy {
+        std::fs::copy(&src, &dest)
+            .map_err(|e| format!("Failed to copy fpixel-server-runtime.jar to cache: {e}"))?;
+    }
+
+    Ok(clean_path_for_jvm(&dest))
 }
 
 async fn ensure_mojang_server_classpath(app_data_dir: &Path) -> Result<String, String> {
@@ -292,16 +362,82 @@ async fn ensure_mojang_server_classpath(app_data_dir: &Path) -> Result<String, S
     }
 
     if !matches!(std::fs::metadata(&inner_jar), Ok(m) if m.len() > 0) {
-        let status = Command::new("jar")
+        let mut jar_cmd = Command::new("jar");
+        jar_cmd
             .args(["xf"])
             .arg(&jar_path)
             .args(["META-INF/versions", "META-INF/libraries"])
             .current_dir(&extracted_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            jar_cmd.creation_flags(0x08000000);
+        }
+        let mut extracted = jar_cmd
             .status()
             .await
-            .map_err(|e| format!("Failed extracting Mojang server.jar (is JDK jar tool in PATH?): {e}"))?;
-        if !status.success() {
-            return Err("Failed extracting Mojang server.jar contents.".to_string());
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if !extracted {
+            let mut tar_cmd = Command::new("tar");
+            tar_cmd
+                .args(["-xf"])
+                .arg(&jar_path)
+                .args(["META-INF/versions", "META-INF/libraries"])
+                .current_dir(&extracted_dir)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(target_os = "windows")]
+            {
+                tar_cmd.creation_flags(0x08000000);
+            }
+            extracted = tar_cmd
+                .status()
+                .await
+                .map(|s| s.success())
+                .unwrap_or(false);
+        }
+
+        #[cfg(target_os = "windows")]
+        if !extracted {
+            let tmp_extract = cache_dir.join("extract-tmp");
+            let _ = std::fs::remove_dir_all(&tmp_extract);
+            let jar_ps = clean_path_for_jvm(&jar_path)
+                .to_string_lossy()
+                .replace('\'', "''");
+            let tmp_ps = clean_path_for_jvm(&tmp_extract)
+                .to_string_lossy()
+                .replace('\'', "''");
+            let dst_meta_ps = clean_path_for_jvm(&extracted_dir.join("META-INF"))
+                .to_string_lossy()
+                .replace('\'', "''");
+            let ps_script = format!(
+                "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+                 [System.IO.Compression.ZipFile]::ExtractToDirectory('{jar_ps}', '{tmp_ps}'); \
+                 New-Item -ItemType Directory -Force -Path '{dst_meta_ps}' | Out-Null; \
+                 if (Test-Path '{dst_meta_ps}\\versions') {{ Remove-Item -Recurse -Force '{dst_meta_ps}\\versions' }}; \
+                 if (Test-Path '{dst_meta_ps}\\libraries') {{ Remove-Item -Recurse -Force '{dst_meta_ps}\\libraries' }}; \
+                 Move-Item -Force '{tmp_ps}\\META-INF\\versions' '{dst_meta_ps}\\versions'; \
+                 Move-Item -Force '{tmp_ps}\\META-INF\\libraries' '{dst_meta_ps}\\libraries'; \
+                 Remove-Item -Recurse -Force '{tmp_ps}'"
+            );
+            let mut ps_cmd = Command::new("powershell");
+            ps_cmd
+                .args(["-NoProfile", "-Command", &ps_script])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x08000000);
+            extracted = ps_cmd
+                .status()
+                .await
+                .map(|s| s.success())
+                .unwrap_or(false);
+        }
+
+        if !extracted || !matches!(std::fs::metadata(&inner_jar), Ok(m) if m.len() > 0) {
+            return Err("Failed extracting Mojang server.jar contents (tried jar, tar, and zip fallback).".to_string());
         }
     }
 
@@ -314,17 +450,25 @@ async fn ensure_mojang_server_classpath(app_data_dir: &Path) -> Result<String, S
     let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
     Ok(jars
         .into_iter()
-        .map(|p| p.display().to_string())
+        .map(|p| jvm_arg_path(&p))
         .collect::<Vec<_>>()
         .join(sep))
 }
 
-async fn wait_for_local_tcp(port: u16, child: &mut Child, timeout_secs: u64) -> Result<(), String> {
+async fn wait_for_local_tcp(
+    port: u16,
+    child: &mut Child,
+    timeout_secs: u64,
+    startup_log_path: &Path,
+) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
+            let tail = read_startup_log_tail(startup_log_path)
+                .map(|t| format!(" Log: {t}"))
+                .unwrap_or_default();
             return Err(format!(
-                "Local FPixel Server {SERVER_TARGET_VERSION} exited early while starting (status: {status})."
+                "Local FPixel Server {SERVER_TARGET_VERSION} exited early while starting (status: {status}).{tail}"
             ));
         }
         if let Ok(Ok(_)) =
@@ -567,7 +711,7 @@ pub async fn start_local_singleplayer_world(
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
-    let runtime_agent = resolve_server_runtime_agent(&app)?;
+    let runtime_agent = resolve_server_runtime_agent(&app, &app_data_dir)?;
     let server_classpath = ensure_mojang_server_classpath(&app_data_dir).await?;
 
     let world_dir = app_data_dir.join("singleplayer-worlds").join(&world_id);
@@ -616,25 +760,40 @@ pub async fn start_local_singleplayer_world(
     )
     .map_err(|e| format!("Failed writing server.properties: {e}"))?;
 
+    let argfile_path = world_dir.join("server.argfile");
+    std::fs::write(&argfile_path, render_classpath_argfile(&server_classpath))
+        .map_err(|e| format!("Failed writing server.argfile: {e}"))?;
+
+    let startup_log_path = world_dir.join("server-startup.log");
+    let (stdout_cfg, stderr_cfg) = match std::fs::File::create(&startup_log_path) {
+        Ok(file) => match file.try_clone() {
+            Ok(err_file) => (Stdio::from(file), Stdio::from(err_file)),
+            Err(_) => (Stdio::from(file), Stdio::null()),
+        },
+        Err(_) => (Stdio::null(), Stdio::null()),
+    };
+
     let mut cmd = Command::new("java");
-    cmd.arg(format!("-javaagent:{}", runtime_agent.display()))
+    cmd.arg(format!("-javaagent:{}", jvm_arg_path(&runtime_agent)))
         .arg(format!("-Dfpixel.forwarding.secret={forwarding_secret}"))
         .arg(format!("-Dfpixel.world.id={world_id}"))
-        .arg(format!("-Dfpixel.lua.dir={}", world_dir.join("mods").join("lua").display()))
+        .arg(format!(
+            "-Dfpixel.lua.dir={}",
+            jvm_arg_path(&world_dir.join("mods").join("lua"))
+        ))
         .args([
             "-Xms512M",
             "-Xmx1536M",
             "-XX:+UseG1GC",
             "-XX:+ParallelRefProcEnabled",
             "-XX:MaxGCPauseMillis=100",
-            "-cp",
         ])
-        .arg(&server_classpath)
+        .arg(format!("@{}", jvm_arg_path(&argfile_path)))
         .args(["net.minecraft.server.Main", "--nogui"])
-        .current_dir(&world_dir)
+        .current_dir(clean_path_for_jvm(&world_dir))
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(stdout_cfg)
+        .stderr(stderr_cfg)
         .kill_on_drop(true);
 
     #[cfg(target_os = "windows")]
@@ -657,7 +816,7 @@ pub async fn start_local_singleplayer_world(
         t.set_local_port(port);
     }
 
-    if let Err(err) = wait_for_local_tcp(port, &mut child, 90).await {
+    if let Err(err) = wait_for_local_tcp(port, &mut child, 90, &startup_log_path).await {
         tunnel::close_singleplayer_tunnel(&tunnel_state, &world_id).await;
         let _ = child.kill().await;
         let _ = tokio::fs::remove_file(&pid_path).await;
@@ -792,5 +951,27 @@ mod tests {
         );
         assert!(props.contains("online-mode=false"));
         assert!(props.contains("enforce-secure-profile=false"));
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefixes_for_jvm() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\Amber\AppData\Roaming\fpixel-server-runtime.jar"),
+            r"C:\Users\Amber\AppData\Roaming\fpixel-server-runtime.jar"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\world"),
+            r"\\server\share\world"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/Users/jayv/fpixel-server-runtime.jar"),
+            "/Users/jayv/fpixel-server-runtime.jar"
+        );
+    }
+
+    #[test]
+    fn renders_quoted_classpath_argfile() {
+        let content = render_classpath_argfile("C:/a b/server.jar;C:/c d/lib.jar");
+        assert_eq!(content, "-cp\n\"C:/a b/server.jar;C:/c d/lib.jar\"\n");
     }
 }
