@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { platformApi } from '../../lib/config'
 import { button, field, primary } from '../../lib/styles'
-import type { FriendEntry, GuestInvite, Notify, PartyState, World } from '../../lib/types'
+import type {
+  FriendEntry,
+  GuestInvite,
+  Notify,
+  PartyIncomingInvite,
+  PartyState,
+  World,
+} from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
 import { Icon } from '../ui/Icon'
 
@@ -63,10 +70,13 @@ export function Friends({
   notify,
   onCountsChange,
   party = null,
+  incomingPartyInvites = [],
   activeWorld = null,
   guestInvites,
   onInviteGuest,
   onInviteToParty,
+  onAcceptPartyInvite,
+  onDeclinePartyInvite,
   onJoinGuestInvite,
   onRevokeGuestInvite,
 }: {
@@ -74,10 +84,13 @@ export function Friends({
   notify: Notify
   onCountsChange?: (counts: { friends: number; incoming: number }) => void
   party?: PartyState | null
+  incomingPartyInvites?: PartyIncomingInvite[]
   activeWorld?: World | null
   guestInvites?: { incoming: GuestInvite[]; outgoing: GuestInvite[] }
   onInviteGuest?: (worldId: string, friendUuid: string, friendName: string) => Promise<void>
   onInviteToParty?: (friendUuid: string, friendName: string) => Promise<void>
+  onAcceptPartyInvite?: (partyId: string) => Promise<void>
+  onDeclinePartyInvite?: (partyId: string) => Promise<void>
   onJoinGuestInvite?: (invite: GuestInvite) => void
   onRevokeGuestInvite?: (invite: GuestInvite) => Promise<void>
 }) {
@@ -87,6 +100,8 @@ export function Friends({
   const [loading, setLoading] = useState(false)
   const [busyId, setBusyId] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [statusBanner, setStatusBanner] = useState<{ kind: 'info' | 'error'; text: string } | null>(null)
+  const bannerTimerRef = useRef<number | undefined>(undefined)
 
   const isLiveToken = Boolean(accessToken && accessToken !== 'dev-offline-preview-token')
   const notifyRef = useRef(notify)
@@ -94,42 +109,74 @@ export function Friends({
   notifyRef.current = notify
   onCountsChangeRef.current = onCountsChange
 
-  const refresh = useCallback(async () => {
-    if (!isLiveToken || !accessToken) {
-      setFriends([])
-      setIncoming([])
-      setOutgoing([])
-      onCountsChangeRef.current?.({ friends: 0, incoming: 0 })
-      setLoading(false)
-      return
+  const showFeedback = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
+    setStatusBanner({ kind, text })
+    if (bannerTimerRef.current !== undefined) {
+      window.clearTimeout(bannerTimerRef.current)
     }
-    setLoading(true)
-    try {
-      const data = await platformApi.getFriends(accessToken)
-      setFriends(data.friends)
-      setIncoming(data.incoming)
-      setOutgoing(data.outgoing)
-      onCountsChangeRef.current?.({ friends: data.friends.length, incoming: data.incoming.length })
-    } catch (err) {
-      notifyRef.current(err instanceof Error ? err.message : 'Failed to load friends list.')
-    } finally {
-      setLoading(false)
-    }
-  }, [accessToken, isLiveToken])
+    bannerTimerRef.current = window.setTimeout(() => {
+      setStatusBanner(null)
+    }, 4500)
+    notifyRef.current(text)
+  }, [])
 
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    return () => {
+      if (bannerTimerRef.current !== undefined) {
+        window.clearTimeout(bannerTimerRef.current)
+      }
+    }
+  }, [])
+
+  const refresh = useCallback(
+    async (silent = false) => {
+      if (!isLiveToken || !accessToken) {
+        setFriends([])
+        setIncoming([])
+        setOutgoing([])
+        onCountsChangeRef.current?.({ friends: 0, incoming: 0 })
+        setLoading(false)
+        return
+      }
+      if (!silent) setLoading(true)
+      try {
+        const data = await platformApi.getFriends(accessToken)
+        setFriends(data.friends)
+        setIncoming(data.incoming)
+        setOutgoing(data.outgoing)
+        onCountsChangeRef.current?.({ friends: data.friends.length, incoming: data.incoming.length })
+      } catch (err) {
+        if (!silent) {
+          showFeedback(
+            err instanceof Error ? err.message : 'Failed to load friends list.',
+            'error',
+          )
+        }
+      } finally {
+        if (!silent) setLoading(false)
+      }
+    },
+    [accessToken, isLiveToken, showFeedback],
+  )
+
+  useEffect(() => {
+    void refresh(false)
+    if (!isLiveToken) return
+    const timer = window.setInterval(() => {
+      void refresh(true)
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [refresh, isLiveToken])
 
   async function handleAccept(entry: FriendEntry) {
     if (!accessToken) return
     setBusyId(entry.id)
     try {
       await platformApi.acceptFriendRequest(accessToken, entry.id)
-      notify(`Accepted friend request from ${formatPlayerName(entry)}`)
-      await refresh()
+      showFeedback(`Accepted friend request from ${formatPlayerName(entry)}`)
+      await refresh(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to accept request.')
+      showFeedback(err instanceof Error ? err.message : 'Failed to accept request.', 'error')
     } finally {
       setBusyId('')
     }
@@ -140,14 +187,14 @@ export function Friends({
     setBusyId(entry.id)
     try {
       await platformApi.declineFriendRequest(accessToken, entry.id)
-      notify(
+      showFeedback(
         isCancel
           ? `Cancelled request to ${formatPlayerName(entry)}`
           : `Declined request from ${formatPlayerName(entry)}`,
       )
-      await refresh()
+      await refresh(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to update request.')
+      showFeedback(err instanceof Error ? err.message : 'Failed to update request.', 'error')
     } finally {
       setBusyId('')
     }
@@ -158,10 +205,10 @@ export function Friends({
     setBusyId(entry.fpixel_uuid)
     try {
       await platformApi.removeFriend(accessToken, entry.fpixel_uuid)
-      notify(`Removed ${formatPlayerName(entry)} from friends`)
-      await refresh()
+      showFeedback(`Removed ${formatPlayerName(entry)} from friends`)
+      await refresh(true)
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to remove friend.')
+      showFeedback(err instanceof Error ? err.message : 'Failed to remove friend.', 'error')
     } finally {
       setBusyId('')
     }
@@ -169,6 +216,18 @@ export function Friends({
 
   return (
     <div className="grid gap-4">
+      {statusBanner && (
+        <div
+          role="status"
+          className={`border px-3 py-2 text-xs font-semibold ${
+            statusBanner.kind === 'error'
+              ? 'border-[#9e4d54] bg-[#3b1d24] text-[#ffc4c7]'
+              : 'border-[#38627a] bg-[#132635] text-ice'
+          }`}
+        >
+          {statusBanner.text}
+        </div>
+      )}
       <form
         className="flex gap-2"
         onSubmit={async (e) => {
@@ -182,13 +241,16 @@ export function Friends({
             const res = await platformApi.sendFriendRequest(accessToken, identifier)
             form.reset()
             if (res.accepted) {
-              notify(`You are now friends with ${formatPlayerName(res.request)}`)
+              showFeedback(`You are now friends with ${formatPlayerName(res.request)}`)
             } else {
-              notify(`Friend request sent to ${formatPlayerName(res.request)}`)
+              showFeedback(`Friend request sent to ${formatPlayerName(res.request)}`)
             }
-            await refresh()
+            await refresh(true)
           } catch (err) {
-            notify(err instanceof Error ? err.message : 'Could not send friend request.')
+            showFeedback(
+              err instanceof Error ? err.message : 'Could not send friend request.',
+              'error',
+            )
           } finally {
             setSubmitting(false)
           }
@@ -276,43 +338,138 @@ export function Friends({
                           inv.status === 'pending',
                       ),
                   )
+                  const incomingWorldInvite = guestInvites?.incoming.find(
+                    (inv) => inv.host_fpixel_uuid === entry.fpixel_uuid && inv.status === 'pending',
+                  )
+                  const incomingPartyInvite = incomingPartyInvites.find(
+                    (inv) => inv.leader_uuid === entry.fpixel_uuid,
+                  )
                   return (
                     <li
                       key={entry.fpixel_uuid}
                       className="grid gap-2 border border-edge bg-slot p-2.5 text-sm"
                     >
                       <PlayerBadge entry={entry} showPresence />
-                      <div className="flex flex-wrap items-center justify-end gap-1.5">
-                        {onInviteToParty && (
-                          inParty ? (
-                            <span className="inline-flex min-h-8 items-center border border-[#2c483e] bg-[#172722] px-2.5 font-mono text-xs font-semibold text-online">
-                              In Party
-                            </span>
-                          ) : partyInvitePending ? (
+                      {incomingWorldInvite && (
+                        <div className="recess flex flex-wrap items-center justify-between gap-2 bg-[#132635] px-2.5 py-2 text-xs">
+                          <span className="min-w-0 truncate text-white">
+                            Invited you to <strong className="text-ice">{incomingWorldInvite.world_name}</strong>
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
                             <button
                               type="button"
-                              className={`${button} min-h-8! px-2.5! text-xs`}
-                              disabled
+                              className={`${primary} min-h-8! px-3! text-xs`}
+                              onClick={() => onJoinGuestInvite?.(incomingWorldInvite)}
                             >
-                              Party Invite Pending
+                              Join
                             </button>
-                          ) : (
                             <button
                               type="button"
-                              className={`${isOnline ? primary : button} min-h-8! px-2.5! text-xs`}
-                              title={!isOnline ? 'Player is offline' : undefined}
-                              disabled={!isOnline || busyId === `party-${entry.fpixel_uuid}`}
+                              className={`${button} min-h-8! px-2! text-xs`}
                               onClick={async () => {
-                                setBusyId(`party-${entry.fpixel_uuid}`)
                                 try {
-                                  await onInviteToParty(entry.fpixel_uuid, formatPlayerName(entry))
+                                  await onRevokeGuestInvite?.(incomingWorldInvite)
+                                  showFeedback(`Declined world invite for ${incomingWorldInvite.world_name}.`)
+                                } catch (err) {
+                                  showFeedback(
+                                    err instanceof Error ? err.message : 'Failed to decline world invite.',
+                                    'error',
+                                  )
+                                }
+                              }}
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        {incomingPartyInvite && onAcceptPartyInvite ? (
+                          <>
+                            <button
+                              type="button"
+                              className={`${primary} min-h-8! px-2.5! text-xs`}
+                              disabled={busyId === `pacc-${incomingPartyInvite.party_id}`}
+                              onClick={async () => {
+                                setBusyId(`pacc-${incomingPartyInvite.party_id}`)
+                                try {
+                                  await onAcceptPartyInvite(incomingPartyInvite.party_id)
+                                  showFeedback(`Joined ${formatPlayerName(entry)}'s party.`)
+                                } catch (err) {
+                                  showFeedback(
+                                    err instanceof Error ? err.message : 'Failed to join party.',
+                                    'error',
+                                  )
                                 } finally {
                                   setBusyId('')
                                 }
                               }}
                             >
-                              Invite to Party
+                              Join Party
                             </button>
+                            {onDeclinePartyInvite && (
+                              <button
+                                type="button"
+                                className={`${button} min-h-8! px-2! text-xs`}
+                                disabled={busyId === `pdec-${incomingPartyInvite.party_id}`}
+                                onClick={async () => {
+                                  setBusyId(`pdec-${incomingPartyInvite.party_id}`)
+                                  try {
+                                    await onDeclinePartyInvite(incomingPartyInvite.party_id)
+                                    showFeedback(`Declined party invite from ${formatPlayerName(entry)}.`)
+                                  } catch (err) {
+                                    showFeedback(
+                                      err instanceof Error ? err.message : 'Failed to decline party invite.',
+                                      'error',
+                                    )
+                                  } finally {
+                                    setBusyId('')
+                                  }
+                                }}
+                              >
+                                Decline
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          onInviteToParty && (
+                            inParty ? (
+                              <span className="inline-flex min-h-8 items-center border border-[#2c483e] bg-[#172722] px-2.5 font-mono text-xs font-semibold text-online">
+                                In Party
+                              </span>
+                            ) : partyInvitePending ? (
+                              <button
+                                type="button"
+                                className={`${button} min-h-8! px-2.5! text-xs`}
+                                disabled
+                              >
+                                Party Invite Pending
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className={`${isOnline ? primary : button} min-h-8! px-2.5! text-xs`}
+                                title={!isOnline ? 'Player is offline' : undefined}
+                                disabled={!isOnline || busyId === `party-${entry.fpixel_uuid}`}
+                                onClick={async () => {
+                                  setBusyId(`party-${entry.fpixel_uuid}`)
+                                  try {
+                                    await onInviteToParty(entry.fpixel_uuid, formatPlayerName(entry))
+                                    showFeedback(`Invited ${formatPlayerName(entry)} to your party.`)
+                                    await refresh(true)
+                                  } catch (err) {
+                                    showFeedback(
+                                      err instanceof Error ? err.message : 'Failed to invite friend to party.',
+                                      'error',
+                                    )
+                                  } finally {
+                                    setBusyId('')
+                                  }
+                                }}
+                              >
+                                Invite to Party
+                              </button>
+                            )
                           )
                         )}
                         {onInviteGuest && activeWorldId && (
@@ -334,6 +491,13 @@ export function Friends({
                                 setBusyId(`inv-${entry.fpixel_uuid}`)
                                 try {
                                   await onInviteGuest(activeWorldId, entry.fpixel_uuid, formatPlayerName(entry))
+                                  showFeedback(`Invited ${formatPlayerName(entry)} to ${activeWorld?.name || 'your world'}.`)
+                                  await refresh(true)
+                                } catch (err) {
+                                  showFeedback(
+                                    err instanceof Error ? err.message : 'Failed to send world invite.',
+                                    'error',
+                                  )
                                 } finally {
                                   setBusyId('')
                                 }

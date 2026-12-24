@@ -185,6 +185,8 @@ function mapCloudWorldApi(w: CloudWorldApi): World {
 
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(() => loadStoredSession())
+  const sessionRef = useRef<AuthSession | null>(session)
+  sessionRef.current = session
   const [verifyingSession, setVerifyingSession] = useState<boolean>(() =>
     Boolean(session && !session.profile.isOfflinePreview),
   )
@@ -213,6 +215,8 @@ export default function App() {
   })
   const seenGuestInviteIdsRef = useRef<Set<string>>(new Set())
   const guestInvitesSeededRef = useRef(false)
+  const seenPartyInviteIdsRef = useRef<Set<string>>(new Set())
+  const partyInvitesSeededRef = useRef(false)
   const [newSoloName, setNewSoloName] = useState('')
   const [newSoloTemplate, setNewSoloTemplate] = useState<'survival_base' | 'creative_plot' | 'void_arena'>('survival_base')
   const [newSoloSeed, setNewSoloSeed] = useState('')
@@ -355,6 +359,8 @@ export default function App() {
         setGuestInvites({ incoming: [], outgoing: [] })
         seenGuestInviteIdsRef.current.clear()
         guestInvitesSeededRef.current = false
+        seenPartyInviteIdsRef.current.clear()
+        partyInvitesSeededRef.current = false
         setPlayerSkin({ skinUrl: '', capeUrl: '', slim: false })
       }
       return
@@ -362,10 +368,13 @@ export default function App() {
     setPlayerSkin(loadCachedPlayerSkin(session.profile.fpixel_uuid))
     let active = true
     let socialInterval: number | undefined
+    let onFocusOrVisible: (() => void) | undefined
     void (async () => {
-      const fresh = await ensureFreshSession(session)
+      const initialSession = sessionRef.current ?? session
+      const fresh = await ensureFreshSession(initialSession)
       if (!active) return
-      if (fresh !== session) {
+      if (fresh !== initialSession) {
+        sessionRef.current = fresh
         setSession(fresh)
       }
       const token = fresh.accessToken
@@ -403,12 +412,22 @@ export default function App() {
         platformApi
           .getParty(tok)
           .then((res) => {
-            if (active) {
-              setPartyState(res.party)
-              setIncomingPartyInvites(res.incoming_invites)
-              if (!res.party && res.incoming_invites.length === 0) {
-                setPartyOpen(false)
+            if (!active) return
+            setPartyState(res.party)
+            setIncomingPartyInvites(res.incoming_invites)
+            if (!partyInvitesSeededRef.current) {
+              res.incoming_invites.forEach((inv) => seenPartyInviteIdsRef.current.add(inv.party_id))
+              partyInvitesSeededRef.current = true
+            } else {
+              for (const inv of res.incoming_invites) {
+                if (!seenPartyInviteIdsRef.current.has(inv.party_id)) {
+                  seenPartyInviteIdsRef.current.add(inv.party_id)
+                  notify(`${inv.leader_username || 'A friend'} invited you to a party!`)
+                }
               }
+            }
+            if (!res.party && res.incoming_invites.length === 0) {
+              setPartyOpen(false)
             }
           })
           .catch(() => {})
@@ -431,13 +450,27 @@ export default function App() {
           })
           .catch(() => {})
       }
-      syncSocial(token)
-      socialInterval = window.setInterval(() => {
-        void ensureFreshSession(session).then((refreshed) => {
+      const tickSync = () => {
+        const current = sessionRef.current
+        if (!current || current.profile.isOfflinePreview) return
+        void ensureFreshSession(current).then((refreshed) => {
           if (!active) return
+          if (refreshed !== current) {
+            sessionRef.current = refreshed
+            setSession(refreshed)
+          }
           syncSocial(refreshed.accessToken)
         })
-      }, 5000)
+      }
+      syncSocial(token)
+      socialInterval = window.setInterval(tickSync, 5000)
+      onFocusOrVisible = () => {
+        if (document.visibilityState === 'visible') {
+          tickSync()
+        }
+      }
+      window.addEventListener('focus', onFocusOrVisible)
+      document.addEventListener('visibilitychange', onFocusOrVisible)
       platformApi
         .getCloudWorlds(token)
         .then((res) => {
@@ -466,6 +499,10 @@ export default function App() {
       active = false
       if (socialInterval !== undefined) {
         window.clearInterval(socialInterval)
+      }
+      if (onFocusOrVisible) {
+        window.removeEventListener('focus', onFocusOrVisible)
+        document.removeEventListener('visibilitychange', onFocusOrVisible)
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -646,16 +683,15 @@ export default function App() {
 
   async function handleInviteToParty(friendUuid: string, friendName: string) {
     if (!session || session.profile.isOfflinePreview) return
-    try {
-      const fresh = await ensureFreshSession(session)
-      if (fresh !== session) setSession(fresh)
-      const res = await platformApi.inviteToParty(fresh.accessToken, { target_uuid: friendUuid })
-      setPartyState(res.party)
-      notify(res.already_member ? `${friendName} is already in your party.` : `Invited ${friendName} to your party.`)
-      await refreshPartyState(fresh.accessToken)
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to invite friend to party.')
+    const fresh = await ensureFreshSession(session)
+    if (fresh !== session) {
+      sessionRef.current = fresh
+      setSession(fresh)
     }
+    const res = await platformApi.inviteToParty(fresh.accessToken, { target_uuid: friendUuid })
+    setPartyState(res.party)
+    notify(res.already_member ? `${friendName} is already in your party.` : `Invited ${friendName} to your party.`)
+    await refreshPartyState(fresh.accessToken)
   }
 
   async function handleAcceptPartyInvite(partyId: string) {
@@ -1116,19 +1152,25 @@ export default function App() {
 
   async function handleSendGuestInvite(worldId: string, friendUuid: string, friendName: string) {
     if (!session || session.profile.isOfflinePreview) return
-    try {
-      const res = await platformApi.sendGuestInvite(session.accessToken, worldId, { friend_uuid: friendUuid })
-      notify(`Sent 1× Guest Tunnel invite to ${friendName} for ${res.invite.world_name}`)
-      await refreshGuestInvites()
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to send guest invite.')
+    const fresh = await ensureFreshSession(session)
+    if (fresh !== session) {
+      sessionRef.current = fresh
+      setSession(fresh)
     }
+    const res = await platformApi.sendGuestInvite(fresh.accessToken, worldId, { friend_uuid: friendUuid })
+    notify(`Sent 1× Guest Tunnel invite to ${friendName} for ${res.invite.world_name}`)
+    await refreshGuestInvites()
   }
 
   async function handleRevokeGuestInvite(invite: GuestInvite) {
     if (!session || session.profile.isOfflinePreview) return
     try {
-      await platformApi.revokeGuestInvite(session.accessToken, invite.invite_id)
+      const fresh = await ensureFreshSession(session)
+      if (fresh !== session) {
+        sessionRef.current = fresh
+        setSession(fresh)
+      }
+      await platformApi.revokeGuestInvite(fresh.accessToken, invite.invite_id)
       notify(`Cancelled 1× Guest invite for ${invite.world_name}`)
       await refreshGuestInvites()
     } catch (err) {
@@ -1150,7 +1192,12 @@ export default function App() {
       connect_address: '',
     })
     try {
-      const res = await platformApi.joinGuestInvite(session.accessToken, invite.invite_id)
+      const fresh = await ensureFreshSession(session)
+      if (fresh !== session) {
+        sessionRef.current = fresh
+        setSession(fresh)
+      }
+      const res = await platformApi.joinGuestInvite(fresh.accessToken, invite.invite_id)
       await refreshGuestInvites()
 
       if (res.proxy_transferred) {
@@ -1185,7 +1232,7 @@ export default function App() {
         readinessAddress: targetAddr,
         username: user.username,
         fpixelUuid: user.fpixel_uuid,
-        accessToken: session.accessToken,
+        accessToken: fresh.accessToken,
         registryUrl: appConfig.packagesRegistryUrl,
         platformApiUrl: appConfig.platformApiUrl,
         relaunchIfRunning: true,
@@ -1605,10 +1652,13 @@ export default function App() {
             notify={notify}
             onCountsChange={handleFriendCountsChange}
             party={partyState}
+            incomingPartyInvites={incomingPartyInvites}
             activeWorld={activeSessionWorld}
             guestInvites={guestInvites}
             onInviteGuest={handleSendGuestInvite}
             onInviteToParty={handleInviteToParty}
+            onAcceptPartyInvite={handleAcceptPartyInvite}
+            onDeclinePartyInvite={handleDeclinePartyInvite}
             onJoinGuestInvite={(inv) => void handleJoinGuestInvite(inv)}
             onRevokeGuestInvite={handleRevokeGuestInvite}
           />
