@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core'
+
 const DEFAULT_PLATFORM_API_URL = 'http://fpixel.nl:3000'
 const DEFAULT_ENGINE_WS_URL = 'ws://fpixel.nl:3001/ws'
 const DEFAULT_PACKAGES_REGISTRY_URL =
@@ -253,9 +255,48 @@ export type FriendsListApiResponse = {
   outgoing: FriendEntryApi[]
 }
 
+function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
+type PlatformHttpResult = {
+  status: number
+  ok: boolean
+  body: string
+}
+
+async function executePlatformHttp(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body?: string,
+): Promise<PlatformHttpResult> {
+  if (isTauriRuntime()) {
+    return invoke<PlatformHttpResult>('platform_http_request', {
+      req: {
+        url,
+        method,
+        headers,
+        body: body ?? null,
+      },
+    })
+  }
+  const response = await fetch(url, {
+    method,
+    headers,
+    body,
+  })
+  const text = await response.text()
+  return {
+    status: response.status,
+    ok: response.ok,
+    body: text,
+  }
+}
+
 async function requestPlatformJson<T>(path: string, init: RequestInit): Promise<T> {
   const url = `${appConfig.platformApiUrl.replace(/\/+$/, '')}${path}`
-  let response: Response
+  let response: PlatformHttpResult
   try {
     const headers: Record<string, string> = {
       ...(init.headers as Record<string, string> | undefined),
@@ -263,12 +304,11 @@ async function requestPlatformJson<T>(path: string, init: RequestInit): Promise<
     if (init.body !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
       headers['Content-Type'] = 'application/json'
     }
-    response = await fetch(url, {
-      ...init,
-      headers,
-    })
+    const method = (init.method || 'GET').toUpperCase()
+    const body = typeof init.body === 'string' ? init.body : undefined
+    response = await executePlatformHttp(url, method, headers, body)
   } catch (err) {
-    if (err instanceof TypeError) {
+    if (err instanceof TypeError || (isTauriRuntime() && typeof err === 'string')) {
       throw new PlatformApiError(
         `Cannot reach staging server (${appConfig.platformApiUrl}). Check your connection or staging status.`,
         0,
@@ -280,14 +320,14 @@ async function requestPlatformJson<T>(path: string, init: RequestInit): Promise<
 
   let payload: Record<string, unknown> = {}
   try {
-    payload = (await response.json()) as Record<string, unknown>
+    payload = response.body ? (JSON.parse(response.body) as Record<string, unknown>) : {}
   } catch {
     payload = {}
   }
 
   if (!response.ok) {
     const code = typeof payload.error === 'string' ? payload.error : `HTTP_${response.status}`
-    const serverMsg = typeof payload.message === 'string' ? payload.message : response.statusText
+    const serverMsg = typeof payload.message === 'string' ? payload.message : `HTTP ${response.status}`
     const details =
       payload.details && typeof payload.details === 'object'
         ? (payload.details as Record<string, unknown>)
@@ -720,7 +760,7 @@ export const platformApi = {
   async getHealth(): Promise<boolean> {
     try {
       const url = `${appConfig.platformApiUrl.replace(/\/+$/, '')}/health`
-      const response = await fetch(url, { method: 'GET' })
+      const response = await executePlatformHttp(url, 'GET', {})
       return response.ok
     } catch {
       return false
