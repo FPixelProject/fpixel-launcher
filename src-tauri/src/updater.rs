@@ -1,0 +1,260 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::Emitter;
+use tokio::io::AsyncWriteExt;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LauncherUpdateProgress {
+    pub stage: String,
+    pub message: String,
+    pub progress: u8,
+}
+
+fn emit_progress(app: &tauri::AppHandle, stage: &str, message: &str, progress: u8) {
+    let _ = app.emit(
+        "launcher-update-progress",
+        LauncherUpdateProgress {
+            stage: stage.to_string(),
+            message: message.to_string(),
+            progress,
+        },
+    );
+}
+
+pub fn validate_release_download_url(raw: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(raw.trim()).map_err(|e| format!("Invalid update URL: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err("Update URL must use HTTPS.".to_string());
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if host != "github.com" {
+        return Err(format!("Disallowed update host: {host}"));
+    }
+    if !parsed
+        .path()
+        .starts_with("/FPixelProject/fpixel-launcher/releases/download/")
+    {
+        return Err("Update URL does not point to FPixel launcher releases.".to_string());
+    }
+    Ok(parsed)
+}
+
+pub fn sanitize_asset_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+    {
+        return Err("Invalid update asset filename.".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+    {
+        return Err("Update asset filename contains unsafe characters.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_app_bundle() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors() {
+            if ancestor.extension().and_then(|e| e.to_str()) == Some("app") {
+                return ancestor.to_path_buf();
+            }
+        }
+    }
+    PathBuf::from("/Applications/FPixel v3 Launcher.app")
+}
+
+#[cfg(target_os = "windows")]
+fn escape_ps_single_quoted(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+#[tauri::command]
+pub async fn install_launcher_update(
+    app: tauri::AppHandle,
+    download_url: String,
+    asset_name: String,
+) -> Result<String, String> {
+    let url = validate_release_download_url(&download_url)?;
+    let safe_name = sanitize_asset_name(&asset_name)?;
+
+    let temp_dir = std::env::temp_dir().join("fpixel-updater");
+    tokio::fs::create_dir_all(&temp_dir)
+        .await
+        .map_err(|e| format!("Failed to create updater temp dir: {e}"))?;
+    let target_file: PathBuf = temp_dir.join(&safe_name);
+
+    emit_progress(&app, "downloading", &format!("Downloading {safe_name}..."), 5);
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .user_agent("FPixel-v3-Launcher-Updater")
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download update: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("Update download failed (HTTP {}).", response.status()));
+    }
+
+    let total_bytes = response.content_length().unwrap_or(0);
+    let mut downloaded: u64 = 0;
+    let mut last_pct: u8 = 5;
+
+    let mut file = tokio::fs::File::create(&target_file)
+        .await
+        .map_err(|e| format!("Failed to create installer file: {e}"))?;
+
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Download interrupted: {e}"))?
+    {
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("Failed to write update chunk: {e}"))?;
+        downloaded += chunk.len() as u64;
+        if total_bytes > 0 {
+            let pct = (5 + ((downloaded.saturating_mul(80)) / total_bytes)).min(85) as u8;
+            if pct >= last_pct.saturating_add(2) || pct == 85 {
+                last_pct = pct;
+                let mb_done = downloaded as f64 / (1024.0 * 1024.0);
+                let mb_total = total_bytes as f64 / (1024.0 * 1024.0);
+                emit_progress(
+                    &app,
+                    "downloading",
+                    &format!("Downloading {safe_name} ({mb_done:.1} / {mb_total:.1} MB)..."),
+                    pct,
+                );
+            }
+        }
+    }
+
+    file.flush()
+        .await
+        .map_err(|e| format!("Failed to flush installer file: {e}"))?;
+    drop(file);
+
+    emit_progress(&app, "installing", "Preparing installer...", 90);
+
+    #[cfg(target_os = "windows")]
+    {
+        let current_exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve launcher path: {e}"))?;
+        let installer_ps = escape_ps_single_quoted(&target_file.to_string_lossy());
+        let exe_ps = escape_ps_single_quoted(&current_exe.to_string_lossy());
+        let ps_cmd = format!(
+            "Start-Sleep -Seconds 1; Start-Process -FilePath '{installer_ps}' -ArgumentList '/S' -Wait; Start-Process -FilePath '{exe_ps}'"
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+            .spawn()
+            .map_err(|e| format!("Failed to launch Windows updater: {e}"))?;
+
+        emit_progress(&app, "restarting", "Installing update and restarting...", 100);
+        let app_handle = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            app_handle.exit(0);
+        });
+        return Ok("installing".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let target_app = resolve_macos_app_bundle();
+        let dmg_str = target_file.to_string_lossy().to_string();
+        let app_str = target_app.to_string_lossy().to_string();
+        let script = r#"
+sleep 1
+DMG="$1"
+TARGET_APP="$2"
+MNT="$(mktemp -d /tmp/fpixel-update-XXXXXX)"
+hdiutil attach -nobrowse -quiet -mountpoint "$MNT" "$DMG" || { rmdir "$MNT" 2>/dev/null; exit 1; }
+SRC_APP="$(find "$MNT" -maxdepth 1 -name '*.app' | head -n 1)"
+if [ -n "$SRC_APP" ]; then
+  rm -rf "$TARGET_APP"
+  ditto "$SRC_APP" "$TARGET_APP"
+  xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+fi
+hdiutil detach "$MNT" -quiet 2>/dev/null || hdiutil detach "$MNT" -force -quiet 2>/dev/null || true
+rmdir "$MNT" 2>/dev/null || true
+rm -f "$DMG" 2>/dev/null || true
+open -n "$TARGET_APP"
+"#;
+        std::process::Command::new("/bin/sh")
+            .args(["-c", script, "fpixel-updater", &dmg_str, &app_str])
+            .spawn()
+            .map_err(|e| format!("Failed to launch macOS updater: {e}"))?;
+
+        emit_progress(&app, "restarting", "Installing update and restarting...", 100);
+        let app_handle = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            app_handle.exit(0);
+        });
+        return Ok("installing".to_string());
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let path_str = target_file.to_string_lossy().to_string();
+        emit_progress(
+            &app,
+            "downloaded",
+            &format!("Downloaded update to {path_str}"),
+            100,
+        );
+        return Ok(path_str);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sanitize_asset_name, validate_release_download_url};
+
+    #[test]
+    fn validates_github_release_urls() {
+        assert!(validate_release_download_url(
+            "https://github.com/FPixelProject/fpixel-launcher/releases/download/v1.0.0-canary.4/FPixel.v3.Launcher_1.0.0-canary.4_x64-setup.exe"
+        )
+        .is_ok());
+        assert!(validate_release_download_url(
+            "http://github.com/FPixelProject/fpixel-launcher/releases/download/v1.0.0/app.dmg"
+        )
+        .is_err());
+        assert!(validate_release_download_url(
+            "https://evil.example/FPixelProject/fpixel-launcher/releases/download/v1.0.0/app.dmg"
+        )
+        .is_err());
+        assert!(validate_release_download_url(
+            "https://github.com/other/repo/releases/download/v1.0.0/app.dmg"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn sanitizes_asset_filenames() {
+        assert_eq!(
+            sanitize_asset_name("FPixel.v3.Launcher_1.0.0-canary.4_x64-setup.exe").unwrap(),
+            "FPixel.v3.Launcher_1.0.0-canary.4_x64-setup.exe"
+        );
+        assert!(sanitize_asset_name("../evil.exe").is_err());
+        assert!(sanitize_asset_name("sub/evil.dmg").is_err());
+        assert!(sanitize_asset_name("bad;name.dmg").is_err());
+        assert!(sanitize_asset_name("").is_err());
+    }
+}

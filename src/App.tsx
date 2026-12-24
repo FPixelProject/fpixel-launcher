@@ -23,7 +23,18 @@ import {
   refreshStoredProfile,
   verifyStoredSession,
 } from './lib/auth'
-import { platformApi, appConfig, type CloudWorldApi } from './lib/config'
+import {
+  appConfig,
+  findMatchingReleaseAsset,
+  getSavedUpdateChannel,
+  installLauncherUpdate,
+  onLauncherUpdateProgress,
+  platformApi,
+  updatesApi,
+  type CloudWorldApi,
+  type LauncherUpdateProgress,
+  type ReleaseCheckResult,
+} from './lib/config'
 import {
   isTauriRuntime,
   launchMinecraft,
@@ -213,6 +224,10 @@ export default function App() {
   const [launchProgress, setLaunchProgress] = useState<LaunchProgressEvent | null>(null)
   const [launchingWorld, setLaunchingWorld] = useState('')
   const [crashReport, setCrashReport] = useState<MinecraftExitedEvent | null>(null)
+  const [availableUpdate, setAvailableUpdate] = useState<ReleaseCheckResult | null>(null)
+  const [updateDismissed, setUpdateDismissed] = useState(false)
+  const [updatingApp, setUpdatingApp] = useState(false)
+  const [updateProgress, setUpdateProgress] = useState<LauncherUpdateProgress | null>(null)
   const [profile, setProfile] = useState(false)
   const [choice, setChoice] = useState<PlayMode | null>(null)
   const [recent, setRecent] = useState<Recent[]>(() => {
@@ -455,6 +470,71 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.profile.fpixel_uuid, session?.profile.isOfflinePreview])
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined
+    void onLauncherUpdateProgress((progress) => {
+      setUpdateProgress(progress)
+    }).then((fn) => {
+      unlisten = fn
+    })
+    return () => {
+      unlisten?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const check = () => {
+      const channel = getSavedUpdateChannel()
+      updatesApi
+        .checkForUpdate(channel)
+        .then((res) => {
+          if (cancelled) return
+          if (res.hasUpdate && res.latestRelease) {
+            setAvailableUpdate(res)
+            setUpdateDismissed(false)
+          } else {
+            setAvailableUpdate(null)
+          }
+        })
+        .catch(() => {})
+    }
+    const timer = window.setTimeout(check, 3000)
+    const interval = window.setInterval(check, 30 * 60 * 1000)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      window.clearInterval(interval)
+    }
+  }, [])
+
+  async function handleInstallLauncherUpdate(release: ReleaseCheckResult) {
+    if (!release.latestRelease) return
+    const asset = findMatchingReleaseAsset(release.latestRelease.assets)
+    if (!asset) {
+      window.open(release.latestRelease.html_url, '_blank', 'noreferrer')
+      return
+    }
+    if (!isTauriRuntime()) {
+      window.open(asset.browser_download_url, '_blank', 'noreferrer')
+      return
+    }
+    setUpdatingApp(true)
+    setUpdateProgress({
+      stage: 'downloading',
+      message: `Downloading ${asset.name}...`,
+      progress: 5,
+    })
+    try {
+      await installLauncherUpdate(asset.browser_download_url, asset.name)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setUpdatingApp(false)
+      setUpdateProgress(null)
+      notify(`Update failed: ${msg}`)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -1319,6 +1399,55 @@ export default function App() {
 
         <main className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
           <div className="mx-auto flex h-full max-w-[1600px] flex-col px-3 pt-2.5 pb-2 sm:px-5 lg:px-7">
+            {availableUpdate?.hasUpdate && availableUpdate.latestRelease && !updateDismissed && (
+              <div className="bevel mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 border-[#38627a] bg-[#162938] px-3 py-2 text-xs">
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="border border-[#38627a] bg-[#1b3344] px-1.5 py-0.5 font-mono text-[10px] font-bold text-ice uppercase">
+                      {availableUpdate.channel}
+                    </span>
+                    <strong className="text-white">
+                      Update available: <span className="font-mono text-ice">{availableUpdate.latestRelease.tag_name}</span>
+                    </strong>
+                    {updateProgress && (
+                      <span className="text-muted">{updateProgress.message}</span>
+                    )}
+                  </div>
+                  {updatingApp && (
+                    <div className="h-1.5 w-full max-w-md overflow-hidden bg-slot">
+                      <div
+                        className="h-full bg-ice transition-all duration-150"
+                        style={{ width: `${Math.max(5, updateProgress?.progress ?? 5)}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    className={`${primary} min-h-8! px-3! text-xs`}
+                    disabled={updatingApp}
+                    onClick={() => void handleInstallLauncherUpdate(availableUpdate)}
+                  >
+                    {updatingApp
+                      ? `Updating ${updateProgress?.progress ?? 0}%`
+                      : isTauriRuntime()
+                        ? 'Update & Restart'
+                        : 'Download Update'}
+                  </button>
+                  {!updatingApp && (
+                    <button
+                      type="button"
+                      className={`${button} min-h-8! min-w-8! px-1.5!`}
+                      aria-label="Dismiss update banner"
+                      onClick={() => setUpdateDismissed(true)}
+                    >
+                      <Icon name="close" size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-1.5">
               <div>
                 <div className="flex items-center gap-1.5 font-mono text-xs font-semibold tracking-[.11em] text-muted">

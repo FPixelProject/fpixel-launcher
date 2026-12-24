@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   appConfig,
-  detectPlatformOs,
+  findMatchingReleaseAsset,
   getSavedUpdateChannel,
+  installLauncherUpdate,
   setSavedUpdateChannel,
   UPDATE_CHANNELS,
   updatesApi,
@@ -21,16 +22,8 @@ const CHANNEL_LABELS: Record<UpdateChannel, string> = {
   canary: 'Canary',
 }
 
-function findMatchingAsset(result: ReleaseCheckResult) {
-  const assets = result.latestRelease?.assets || []
-  const os = detectPlatformOs()
-  if (os === 'macos') {
-    return assets.find((a) => a.name.toLowerCase().endsWith('.dmg')) || null
-  }
-  if (os === 'windows') {
-    return assets.find((a) => a.name.toLowerCase().endsWith('.exe')) || null
-  }
-  return assets.find((a) => a.name.toLowerCase().endsWith('.appimage') || a.name.toLowerCase().endsWith('.deb')) || null
+function isTauriDesktop(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
 export function ProfileMenu({
@@ -51,6 +44,7 @@ export function ProfileMenu({
   const [notifications, setNotifications] = useState(true)
   const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() => getSavedUpdateChannel())
   const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [installingUpdate, setInstallingUpdate] = useState(false)
   const [updateResult, setUpdateResult] = useState<ReleaseCheckResult | null>(null)
   const [updateError, setUpdateError] = useState<string | null>(null)
 
@@ -326,19 +320,43 @@ export function ProfileMenu({
                           New {CHANNEL_LABELS[updateResult.channel]} build available:{' '}
                           <strong className="font-mono text-white">{updateResult.latestRelease.tag_name}</strong>
                         </p>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {(() => {
-                            const asset = findMatchingAsset(updateResult)
-                            return asset ? (
-                              <a
-                                href={asset.browser_download_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-ice underline hover:text-white"
-                              >
-                                Download {asset.name}
-                              </a>
-                            ) : null
+                            const asset = findMatchingReleaseAsset(updateResult.latestRelease.assets)
+                            if (!asset) return null
+                            return (
+                              <>
+                                {isTauriDesktop() && (
+                                  <button
+                                    type="button"
+                                    className={`${primary} min-h-8! px-2.5! text-xs`}
+                                    disabled={installingUpdate}
+                                    onClick={async () => {
+                                      setInstallingUpdate(true)
+                                      setUpdateError(null)
+                                      try {
+                                        await installLauncherUpdate(asset.browser_download_url, asset.name)
+                                        notify(`Updating to ${updateResult.latestRelease?.tag_name}...`)
+                                      } catch (err) {
+                                        const msg = err instanceof Error ? err.message : String(err)
+                                        setUpdateError(msg)
+                                        setInstallingUpdate(false)
+                                      }
+                                    }}
+                                  >
+                                    {installingUpdate ? 'Updating...' : 'Update & Restart'}
+                                  </button>
+                                )}
+                                <a
+                                  href={asset.browser_download_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-ice underline hover:text-white"
+                                >
+                                  Download {asset.name}
+                                </a>
+                              </>
+                            )
                           })()}
                           <a
                             href={updateResult.latestRelease.html_url}

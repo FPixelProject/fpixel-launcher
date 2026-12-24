@@ -3,6 +3,7 @@
 mod launcher;
 mod local_world;
 mod tunnel;
+mod updater;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -102,6 +103,7 @@ fn main() {
             local_world::start_local_singleplayer_world,
             local_world::stop_local_singleplayer_world,
             platform_http_request,
+            updater::install_launcher_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building FPixel v3 Launcher");

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 
 const DEFAULT_PLATFORM_API_URL = 'http://fpixel.nl:3000'
 const DEFAULT_ENGINE_WS_URL = 'ws://fpixel.nl:3001/ws'
@@ -886,6 +887,49 @@ export const updatesApi = {
       hasUpdate: latestVersion !== currentVersion,
     }
   },
+}
+
+export type LauncherUpdateProgress = {
+  stage: string
+  message: string
+  progress: number
+}
+
+export function findMatchingReleaseAsset(assets: ReleaseAssetInfo[]): ReleaseAssetInfo | null {
+  const os = detectPlatformOs()
+  if (os === 'macos') {
+    return (
+      assets.find((a) => a.name.toLowerCase().endsWith('aarch64.dmg')) ||
+      assets.find((a) => a.name.toLowerCase().endsWith('.dmg')) ||
+      null
+    )
+  }
+  if (os === 'windows') {
+    return assets.find((a) => a.name.toLowerCase().endsWith('.exe')) || null
+  }
+  return (
+    assets.find(
+      (a) => a.name.toLowerCase().endsWith('.appimage') || a.name.toLowerCase().endsWith('.deb'),
+    ) || null
+  )
+}
+
+export async function installLauncherUpdate(downloadUrl: string, assetName: string): Promise<string> {
+  return invoke<string>('install_launcher_update', {
+    downloadUrl,
+    assetName,
+  })
+}
+
+export async function onLauncherUpdateProgress(
+  callback: (progress: LauncherUpdateProgress) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {}
+  }
+  return listen<LauncherUpdateProgress>('launcher-update-progress', (event) => {
+    callback(event.payload)
+  })
 }
 
 export const packagesApi = {
