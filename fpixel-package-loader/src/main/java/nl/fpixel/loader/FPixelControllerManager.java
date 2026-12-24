@@ -24,6 +24,9 @@ public final class FPixelControllerManager {
     private static final float MOVE_DEADZONE = 0.18f;
     private static final float LOOK_DEADZONE = 0.15f;
     private static final float TRIGGER_THRESHOLD = 0.35f;
+    private static final float SPRINT_FORWARD_THRESHOLD = -0.85f;
+    private static final float SPRINT_RELEASE_THRESHOLD = -0.55f;
+    private static final int SPRINT_HOLD_TICKS = 4;
     private static final float LOOK_SPEED_DEG_PER_SEC = 185.0f;
     private static final float CURSOR_SPEED_PX_PER_SEC = 560.0f;
     private static final int RESCAN_INTERVAL_TICKS = 40;
@@ -35,6 +38,7 @@ public final class FPixelControllerManager {
     private static long lastFrameNanos = 0L;
 
     private static boolean controllerOwnedMove = false;
+    private static int forwardHoldTicks = 0;
     private static boolean prevSouth = false;
     private static boolean prevEast = false;
     private static boolean prevWest = false;
@@ -46,6 +50,7 @@ public final class FPixelControllerManager {
     private static boolean prevR3 = false;
     private static boolean prevDpadUp = false;
     private static boolean prevDpadDown = false;
+    private static boolean prevDpadRight = false;
     private static boolean prevStart = false;
     private static boolean prevMenuLeftDown = false;
     private static boolean prevMenuRightDown = false;
@@ -166,6 +171,7 @@ public final class FPixelControllerManager {
         boolean r3 = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_RIGHT_STICK);
         boolean dpadUp = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_DPAD_UP);
         boolean dpadDown = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+        boolean dpadRight = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
         boolean start = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_START);
 
         boolean rtHeld = rt > TRIGGER_THRESHOLD;
@@ -174,7 +180,7 @@ public final class FPixelControllerManager {
         boolean anyActive = Math.abs(lx) > MOVE_DEADZONE || Math.abs(ly) > MOVE_DEADZONE
             || Math.abs(rx) > LOOK_DEADZONE || Math.abs(ry) > LOOK_DEADZONE
             || south || east || west || north || lb || rb || rtHeld || ltHeld || l3 || r3
-            || dpadUp || dpadDown || start;
+            || dpadUp || dpadDown || dpadRight || start;
         if (anyActive) {
             FPixelClientRuntime.setInputMode(detectedFamily);
         }
@@ -210,8 +216,8 @@ public final class FPixelControllerManager {
                 );
                 prevMenuShiftLeftDown = north;
             }
-            // B / Circle -> Close current menu
-            if (east && !prevEast && mc.gui.screen() != null) {
+            // B / Circle or Start -> Close current menu
+            if (((east && !prevEast) || (start && !prevStart)) && mc.gui.screen() != null) {
                 mc.gui.screen().onClose();
             }
             // D-Pad Up / Down -> Scroll
@@ -233,46 +239,71 @@ public final class FPixelControllerManager {
                 opts.keyDown.setDown(ly > MOVE_DEADZONE);
                 opts.keyLeft.setDown(lx < -MOVE_DEADZONE);
                 opts.keyRight.setDown(lx > MOVE_DEADZONE);
+                if (ly < SPRINT_FORWARD_THRESHOLD) {
+                    forwardHoldTicks++;
+                } else if (ly > SPRINT_RELEASE_THRESHOLD) {
+                    forwardHoldTicks = 0;
+                }
+                opts.keySprint.setDown(l3 || forwardHoldTicks >= SPRINT_HOLD_TICKS);
                 controllerOwnedMove = true;
             } else {
+                forwardHoldTicks = 0;
                 releaseMovementIfOwned(opts);
+                opts.keySprint.setDown(l3);
             }
 
+            // A -> Jump / Fly (double-tap triggers creative fly toggle cleanly)
+            if (south && !prevSouth) {
+                clickMapping(opts.keyJump);
+            }
             opts.keyJump.setDown(south);
+            // B -> Crouch
             opts.keyShift.setDown(east);
-            opts.keySprint.setDown(l3);
 
-            if (west && !prevWest) {
+            // Y -> Inventory Open
+            if (north && !prevNorth) {
                 clickMapping(opts.keyInventory);
             }
-            if (north && !prevNorth) {
-                clickMapping(opts.keyDrop);
+            // X -> Swap item with offhand
+            if (west && !prevWest) {
+                clickMapping(opts.keySwapOffhand);
             }
+            // LB -> Previous hotbar slot
             if (lb && !prevLb) {
                 int slot = mc.player.getInventory().getSelectedSlot();
                 mc.player.getInventory().setSelectedSlot((slot + 8) % 9);
             }
+            // RB -> Next hotbar slot
             if (rb && !prevRb) {
                 int slot = mc.player.getInventory().getSelectedSlot();
                 mc.player.getInventory().setSelectedSlot((slot + 1) % 9);
             }
 
+            // RT -> Break / Attack
             if (rtHeld && !prevRt) {
                 clickMapping(opts.keyAttack);
             }
             opts.keyAttack.setDown(rtHeld);
 
+            // LT -> Place / Use
             if (ltHeld && !prevLt) {
                 clickMapping(opts.keyUse);
             }
             opts.keyUse.setDown(ltHeld);
 
-            if ((r3 && !prevR3) || (dpadUp && !prevDpadUp)) {
+            // DPAD-UP -> Switch player vision (1st / 2nd / 3rd person)
+            if (dpadUp && !prevDpadUp) {
                 opts.setCameraType(opts.getCameraType().cycle());
             }
+            // DPAD-DOWN -> Item Drop
             if (dpadDown && !prevDpadDown) {
-                clickMapping(opts.keySwapOffhand);
+                clickMapping(opts.keyDrop);
             }
+            // DPAD-RIGHT -> Chat
+            if (dpadRight && !prevDpadRight) {
+                clickMapping(opts.keyChat);
+            }
+            // Start -> Pause Menu (Return to Game, Settings, Disconnect)
             if (start && !prevStart) {
                 mc.pauseGame(false);
             }
@@ -289,6 +320,7 @@ public final class FPixelControllerManager {
         prevR3 = r3;
         prevDpadUp = dpadUp;
         prevDpadDown = dpadDown;
+        prevDpadRight = dpadRight;
         prevStart = start;
     }
 
@@ -364,6 +396,8 @@ public final class FPixelControllerManager {
         opts.keyDown.setDown(false);
         opts.keyLeft.setDown(false);
         opts.keyRight.setDown(false);
+        opts.keySprint.setDown(false);
+        forwardHoldTicks = 0;
         controllerOwnedMove = false;
     }
 
