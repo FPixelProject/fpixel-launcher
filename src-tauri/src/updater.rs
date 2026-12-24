@@ -1,9 +1,110 @@
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::Emitter;
 use tokio::io::AsyncWriteExt;
+
+#[derive(Debug, Deserialize)]
+struct RuntimeAssetEntry {
+    sha256: String,
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RuntimeManifest {
+    assets: HashMap<String, RuntimeAssetEntry>,
+}
+
+pub fn normalize_runtime_channel(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "stable" => "stable",
+        "beta" => "beta",
+        _ => "canary",
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+pub async fn sync_runtime_asset(channel: &str, asset_key: &str, dest_path: &Path) -> bool {
+    let norm_channel = normalize_runtime_channel(channel);
+    let manifest_url = format!(
+        "https://github.com/FPixelProject/fpixel-launcher/releases/download/runtime-{norm_channel}/runtime-manifest.json"
+    );
+
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(15))
+        .user_agent("FPixel-v3-Launcher-OTA")
+        .build()
+    else {
+        return false;
+    };
+
+    let Ok(resp) = client.get(&manifest_url).send().await else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(manifest) = resp.json::<RuntimeManifest>().await else {
+        return false;
+    };
+    let Some(entry) = manifest.assets.get(asset_key) else {
+        return false;
+    };
+
+    let expected_sha = entry.sha256.trim().to_ascii_lowercase();
+    if expected_sha.len() != 64 {
+        return false;
+    }
+
+    if let Ok(existing_bytes) = tokio::fs::read(dest_path).await {
+        if sha256_hex(&existing_bytes) == expected_sha {
+            return true;
+        }
+    }
+
+    let Ok(asset_url) = validate_release_download_url(&entry.url) else {
+        return false;
+    };
+
+    let Ok(asset_resp) = client.get(asset_url).send().await else {
+        return false;
+    };
+    if !asset_resp.status().is_success() {
+        return false;
+    }
+    let Ok(bytes) = asset_resp.bytes().await else {
+        return false;
+    };
+    if sha256_hex(&bytes) != expected_sha {
+        eprintln!("[updater] SHA-256 mismatch for OTA asset '{asset_key}', keeping bundled copy");
+        return false;
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        if tokio::fs::create_dir_all(parent).await.is_err() {
+            return false;
+        }
+    }
+    let tmp_path = dest_path.with_extension("ota.tmp");
+    if tokio::fs::write(&tmp_path, &bytes).await.is_err() {
+        return false;
+    }
+    if tokio::fs::rename(&tmp_path, dest_path).await.is_err() {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return false;
+    }
+    eprintln!("[updater] Synced OTA runtime asset '{asset_key}' ({norm_channel})");
+    true
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LauncherUpdateProgress {
@@ -224,7 +325,25 @@ open -n "$TARGET_APP"
 
 #[cfg(test)]
 mod tests {
-    use super::{sanitize_asset_name, validate_release_download_url};
+    use super::{
+        normalize_runtime_channel, sanitize_asset_name, sha256_hex, validate_release_download_url,
+    };
+
+    #[test]
+    fn normalizes_runtime_channels() {
+        assert_eq!(normalize_runtime_channel("stable"), "stable");
+        assert_eq!(normalize_runtime_channel("BETA"), "beta");
+        assert_eq!(normalize_runtime_channel("canary"), "canary");
+        assert_eq!(normalize_runtime_channel("unknown"), "canary");
+    }
+
+    #[test]
+    fn computes_sha256_hex() {
+        assert_eq!(
+            sha256_hex(b"fpixel"),
+            "18809a2a837e701417d6cc41215d297138b98ddca7ab00d5ff57d75cbb9f9970"
+        );
+    }
 
     #[test]
     fn validates_github_release_urls() {

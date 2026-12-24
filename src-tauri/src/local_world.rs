@@ -237,7 +237,7 @@ fn read_startup_log_tail(log_path: &Path) -> Option<String> {
     Some(tail)
 }
 
-fn resolve_server_runtime_agent(app: &AppHandle, app_data_dir: &Path) -> Result<PathBuf, String> {
+async fn resolve_server_runtime_agent(app: &AppHandle, app_data_dir: &Path) -> Result<PathBuf, String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(res_dir) = app.path().resource_dir() {
         candidates.push(res_dir.join("resources").join("fpixel-server-runtime.jar"));
@@ -263,14 +263,14 @@ fn resolve_server_runtime_agent(app: &AppHandle, app_data_dir: &Path) -> Result<
         .map_err(|e| format!("Failed to create server-cache directory: {e}"))?;
     let dest = cache_dir.join("fpixel-server-runtime.jar");
 
-    let needs_copy = match (std::fs::metadata(&src), std::fs::metadata(&dest)) {
-        (Ok(sm), Ok(dm)) => sm.len() != dm.len() || dm.len() == 0,
-        _ => true,
-    };
+    let needs_copy = matches!(std::fs::metadata(&dest), Ok(dm) if dm.len() == 0) || !dest.is_file();
     if needs_copy {
         std::fs::copy(&src, &dest)
             .map_err(|e| format!("Failed to copy fpixel-server-runtime.jar to cache: {e}"))?;
     }
+
+    let channel = option_env!("VITE_UPDATE_CHANNEL").unwrap_or("canary");
+    let _ = crate::updater::sync_runtime_asset(channel, "server_runtime", &dest).await;
 
     Ok(clean_path_for_jvm(&dest))
 }
@@ -711,7 +711,7 @@ pub async fn start_local_singleplayer_world(
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
-    let runtime_agent = resolve_server_runtime_agent(&app, &app_data_dir)?;
+    let runtime_agent = resolve_server_runtime_agent(&app, &app_data_dir).await?;
     let server_classpath = ensure_mojang_server_classpath(&app_data_dir).await?;
 
     let world_dir = app_data_dir.join("singleplayer-worlds").join(&world_id);

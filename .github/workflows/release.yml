@@ -28,6 +28,15 @@ on:
           - macos-15
           - macos-latest
           - macos-15-intel
+      target_os:
+        description: 'Build only a specific OS installer to save time'
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
+          - macos
 
 permissions:
   contents: write
@@ -52,6 +61,7 @@ jobs:
           INPUT_CHANNEL: ${{ github.event.inputs.channel }}
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
           INPUT_MACOS_RUNNER: ${{ github.event.inputs.macos_runner }}
+          INPUT_TARGET_OS: ${{ github.event.inputs.target_os }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           TAG="${INPUT_TAG:-$REF_NAME}"
@@ -62,6 +72,7 @@ jobs:
 
           VERSION="${TAG#v}"
           MACOS_RUNNER="${INPUT_MACOS_RUNNER:-macos-15}"
+          TARGET_OS="${INPUT_TARGET_OS:-all}"
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_CHANNEL" ]; then
             CHANNEL="$INPUT_CHANNEL"
@@ -88,6 +99,16 @@ jobs:
             RELEASE_NAME="FPixel v3 Launcher ${TAG}"
             RELEASE_BODY="Automated **Stable** installer build for FPixel v3 Launcher (macOS Apple Silicon/Intel, Windows AMD64, Linux x86_64)."
             MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"'"$MACOS_RUNNER"'","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"macOS Intel (x86_64)","platform":"'"$MACOS_RUNNER"'","args":"--target x86_64-apple-darwin","rust_targets":"x86_64-apple-darwin"},{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"},{"name":"Linux x86_64","platform":"ubuntu-22.04","args":"","rust_targets":""}]}'
+          fi
+
+          if [ "$TARGET_OS" = "windows" ]; then
+            MATRIX='{"include":[{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"}]}'
+          elif [ "$TARGET_OS" = "macos" ]; then
+            if [ "$CHANNEL" = "canary" ]; then
+              MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"'"$MACOS_RUNNER"'","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"}]}'
+            else
+              MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"'"$MACOS_RUNNER"'","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"macOS Intel (x86_64)","platform":"'"$MACOS_RUNNER"'","args":"--target x86_64-apple-darwin","rust_targets":"x86_64-apple-darwin"}]}'
+            fi
           fi
 
           {

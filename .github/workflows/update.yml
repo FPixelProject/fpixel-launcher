@@ -1,0 +1,104 @@
+name: Update Runtime Assets (Fast OTA)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src-tauri/resources/**'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Target runtime update channel'
+        required: true
+        type: choice
+        default: canary
+        options:
+          - canary
+          - beta
+          - stable
+
+permissions:
+  contents: write
+
+jobs:
+  publish-runtime:
+    name: Publish OTA runtime (${{ github.event.inputs.channel || 'canary' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate runtime-manifest.json
+        env:
+          CHANNEL: ${{ github.event.inputs.channel || 'canary' }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const crypto = require("node:crypto");
+
+            const channel = (process.env.CHANNEL || "canary").toLowerCase();
+            const repo = process.env.REPO;
+            const commit = process.env.COMMIT_SHA;
+            const tag = `runtime-${channel}`;
+            const resDir = path.join("src-tauri", "resources");
+
+            const defs = {
+              package_loader: "fpixel-package-loader.jar",
+              server_runtime: "fpixel-server-runtime.jar",
+              default_resource_pack: "FPixel-Default-Dark-26.3.zip",
+            };
+
+            const assets = {};
+            for (const [key, filename] of Object.entries(defs)) {
+              const full = path.join(resDir, filename);
+              const buf = fs.readFileSync(full);
+              const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+              assets[key] = {
+                filename,
+                sha256,
+                size: buf.length,
+                url: `https://github.com/${repo}/releases/download/${tag}/${filename}`,
+              };
+            }
+
+            const manifest = {
+              schema_version: 1,
+              channel,
+              commit,
+              updated_at: new Date().toISOString(),
+              assets,
+            };
+
+            fs.writeFileSync("runtime-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+            console.log(fs.readFileSync("runtime-manifest.json", "utf8"));
+          '
+
+      - name: Upload rolling runtime release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ github.event.inputs.channel || 'canary' }}
+        run: |
+          TAG="runtime-${CHANNEL}"
+          PRERELEASE_FLAG="--prerelease"
+          if [ "$CHANNEL" = "stable" ]; then
+            PRERELEASE_FLAG=""
+          fi
+
+          ASSETS=(
+            "runtime-manifest.json"
+            "src-tauri/resources/fpixel-package-loader.jar"
+            "src-tauri/resources/fpixel-server-runtime.jar"
+            "src-tauri/resources/FPixel-Default-Dark-26.3.zip"
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --notes "Rolling **${CHANNEL}** OTA runtime assets (commit \`${GITHUB_SHA}\`). Launchers sync these automatically before starting Minecraft."
+          else
+            gh release create "$TAG" "${ASSETS[@]}" $PRERELEASE_FLAG --title "FPixel Runtime Assets (${CHANNEL})" --notes "Rolling **${CHANNEL}** OTA runtime assets (commit \`${GITHUB_SHA}\`). Launchers sync these automatically before starting Minecraft."
+          fi

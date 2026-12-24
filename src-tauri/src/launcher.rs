@@ -94,12 +94,15 @@ async fn install_bundled_default_resource_pack(app: &AppHandle, instance_dir: &P
     let dest_zip = rp_dir.join(DEFAULT_RESOURCE_PACK_ZIP);
     let src_len = std::fs::metadata(&source_zip).map(|m| m.len()).unwrap_or(0);
     let dest_len = std::fs::metadata(&dest_zip).map(|m| m.len()).unwrap_or(0);
-    if src_len > 0 && src_len != dest_len {
+    if dest_len == 0 && src_len > 0 {
         if let Err(err) = tokio::fs::copy(&source_zip, &dest_zip).await {
             eprintln!("[launcher] failed copying bundled resource pack into instance: {err}");
             return;
         }
     }
+
+    let channel = option_env!("VITE_UPDATE_CHANNEL").unwrap_or("canary");
+    let _ = crate::updater::sync_runtime_asset(channel, "default_resource_pack", &dest_zip).await;
 
     let marker_path = instance_dir.join(DEFAULT_RESOURCE_PACK_MARKER);
     if !marker_path.exists() {
@@ -264,11 +267,17 @@ async fn install_bundled_package_loader(app: &AppHandle, instance_dir: &Path) ->
             .join("fpixel-package-loader.jar"),
     );
 
-    for src in candidates {
-        if src.is_file() && tokio::fs::copy(&src, &dest).await.is_ok() {
-            return Some(dest);
+    let dest_len = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    if dest_len == 0 {
+        for src in candidates {
+            if src.is_file() && tokio::fs::copy(&src, &dest).await.is_ok() {
+                break;
+            }
         }
     }
+    let channel = option_env!("VITE_UPDATE_CHANNEL").unwrap_or("canary");
+    let _ = crate::updater::sync_runtime_asset(channel, "package_loader", &dest).await;
+
     if dest.is_file() {
         Some(dest)
     } else {

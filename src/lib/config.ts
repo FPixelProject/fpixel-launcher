@@ -850,6 +850,7 @@ export const updatesApi = {
     const matching = (Array.isArray(releases) ? releases : []).filter((rel) => {
       if (rel.draft || !rel.tag_name) return false
       const tag = rel.tag_name.toLowerCase()
+      if (tag.startsWith('runtime-')) return false
       if (channel === 'canary') return tag.includes('-canary')
       if (channel === 'beta') return tag.includes('-beta')
       return !rel.prerelease && !tag.includes('-')
