@@ -6,8 +6,17 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      channel:
+        description: 'Release stage / update channel'
+        required: true
+        type: choice
+        default: canary
+        options:
+          - canary
+          - beta
+          - stable
       tag_name:
-        description: 'Release tag (e.g. v0.1.1)'
+        description: 'Release tag (e.g. v1.0.0-canary.1, v1.0.0-beta.3, v1.0.0)'
         required: false
         type: string
 
@@ -15,19 +24,79 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+      release_body: ${{ steps.meta.outputs.release_body }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - name: Compute release channel and build matrix
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [ -z "$TAG" ]; then
+            echo "::error::Missing release tag."
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_CHANNEL" ]; then
+            CHANNEL="$INPUT_CHANNEL"
+          else
+            case "$TAG" in
+              *-canary*) CHANNEL="canary" ;;
+              *-beta*) CHANNEL="beta" ;;
+              *) CHANNEL="stable" ;;
+            esac
+          fi
+
+          if [ "$CHANNEL" = "canary" ]; then
+            PRERELEASE="true"
+            RELEASE_NAME="FPixel v3 Launcher ${TAG} (Canary)"
+            RELEASE_BODY="Automated **Canary** installer build for FPixel v3 Launcher (macOS Apple Silicon aarch64 & Windows AMD64 x86_64)."
+            MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"}]}'
+          elif [ "$CHANNEL" = "beta" ]; then
+            PRERELEASE="true"
+            RELEASE_NAME="FPixel v3 Launcher ${TAG} (Beta)"
+            RELEASE_BODY="Automated **Beta** installer build for FPixel v3 Launcher (macOS Apple Silicon/Intel, Windows AMD64, Linux x86_64)."
+            MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"macOS Intel (x86_64)","platform":"macos-latest","args":"--target x86_64-apple-darwin","rust_targets":"x86_64-apple-darwin"},{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"},{"name":"Linux x86_64","platform":"ubuntu-22.04","args":"","rust_targets":""}]}'
+          else
+            PRERELEASE="false"
+            RELEASE_NAME="FPixel v3 Launcher ${TAG}"
+            RELEASE_BODY="Automated **Stable** installer build for FPixel v3 Launcher (macOS Apple Silicon/Intel, Windows AMD64, Linux x86_64)."
+            MATRIX='{"include":[{"name":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","rust_targets":"aarch64-apple-darwin"},{"name":"macOS Intel (x86_64)","platform":"macos-latest","args":"--target x86_64-apple-darwin","rust_targets":"x86_64-apple-darwin"},{"name":"Windows AMD64 (x86_64)","platform":"windows-latest","args":"--target x86_64-pc-windows-msvc --bundles nsis","rust_targets":"x86_64-pc-windows-msvc"},{"name":"Linux x86_64","platform":"ubuntu-22.04","args":"","rust_targets":""}]}'
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "channel=$CHANNEL"
+            echo "prerelease=$PRERELEASE"
+            echo "release_name=$RELEASE_NAME"
+            echo "release_body=$RELEASE_BODY"
+            echo "matrix=$MATRIX"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Prepared $CHANNEL release $TAG (version=$VERSION, prerelease=$PRERELEASE)"
+
   publish-tauri:
+    name: Build (${{ needs.prepare.outputs.channel }}) - ${{ matrix.name }}
+    needs: prepare
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
-          - platform: windows-latest
-            args: '--bundles nsis'
-          - platform: ubuntu-22.04
-            args: ''
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
     runs-on: ${{ matrix.platform }}
 
@@ -44,7 +113,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.rust_targets }}
 
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
@@ -57,6 +126,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
+      - name: Sync version from tag
+        run: node scripts/sync-version.mjs "${{ needs.prepare.outputs.version }}"
+
       - name: Install frontend dependencies
         run: npm ci
 
@@ -66,10 +138,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VITE_UPDATE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          VITE_APP_VERSION: ${{ needs.prepare.outputs.version }}
         with:
-          tagName: ${{ github.event.inputs.tag_name || github.ref_name }}
-          releaseName: 'FPixel v3 Launcher ${{ github.event.inputs.tag_name || github.ref_name }}'
-          releaseBody: 'Automated installer build for FPixel v3 Launcher.'
+          tagName: ${{ needs.prepare.outputs.tag }}
+          releaseName: ${{ needs.prepare.outputs.release_name }}
+          releaseBody: ${{ needs.prepare.outputs.release_body }}
           releaseDraft: false
-          prerelease: ${{ contains(github.event.inputs.tag_name || github.ref_name, '-') }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
           args: ${{ matrix.args }}

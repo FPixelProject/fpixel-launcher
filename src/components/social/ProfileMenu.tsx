@@ -1,9 +1,37 @@
 import { useEffect, useRef, useState } from 'react'
+import {
+  appConfig,
+  detectPlatformOs,
+  getSavedUpdateChannel,
+  setSavedUpdateChannel,
+  UPDATE_CHANNELS,
+  updatesApi,
+  type ReleaseCheckResult,
+  type UpdateChannel,
+} from '../../lib/config'
 import { fmt, presenceOptions } from '../../lib/data'
 import { button, field, panel, primary } from '../../lib/styles'
 import type { AuthProfile, Notify } from '../../lib/types'
 import { Avatar } from '../ui/Avatar'
 import { Modal } from '../ui/Modal'
+
+const CHANNEL_LABELS: Record<UpdateChannel, string> = {
+  stable: 'Stable',
+  beta: 'Beta',
+  canary: 'Canary',
+}
+
+function findMatchingAsset(result: ReleaseCheckResult) {
+  const assets = result.latestRelease?.assets || []
+  const os = detectPlatformOs()
+  if (os === 'macos') {
+    return assets.find((a) => a.name.toLowerCase().endsWith('.dmg')) || null
+  }
+  if (os === 'windows') {
+    return assets.find((a) => a.name.toLowerCase().endsWith('.exe')) || null
+  }
+  return assets.find((a) => a.name.toLowerCase().endsWith('.appimage') || a.name.toLowerCase().endsWith('.deb')) || null
+}
 
 export function ProfileMenu({
   user,
@@ -21,6 +49,10 @@ export function ProfileMenu({
   const [profileDialog, setProfileDialog] = useState('')
   const [presence, setPresence] = useState('Online')
   const [notifications, setNotifications] = useState(true)
+  const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() => getSavedUpdateChannel())
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateResult, setUpdateResult] = useState<ReleaseCheckResult | null>(null)
+  const [updateError, setUpdateError] = useState<string | null>(null)
 
   const profileButton = useRef<HTMLButtonElement>(null)
   const profilePanel = useRef<HTMLDivElement>(null)
@@ -213,7 +245,7 @@ export function ProfileMenu({
               )}
             </div>
           ) : profileDialog === 'Profile Settings' ? (
-            <div className="grid gap-2">
+            <div className="grid gap-3">
               <label className="recess flex min-h-11 cursor-pointer items-center justify-between bg-slot px-2">
                 Profile activity notices{' '}
                 <input
@@ -224,6 +256,110 @@ export function ProfileMenu({
                   onChange={(e) => setNotifications(e.target.checked)}
                 />
               </label>
+
+              <div className="recess grid gap-2 bg-slot p-3">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-mono font-bold text-muted uppercase">Update Channel</span>
+                  <span className="border border-edge bg-panel px-1.5 py-0.5 font-mono text-ice">
+                    v{appConfig.appVersion} · {appConfig.updateChannel.toUpperCase()}
+                  </span>
+                </div>
+                <select
+                  aria-label="Update Channel"
+                  className={field}
+                  value={updateChannel}
+                  onChange={(e) => {
+                    const next = e.target.value as UpdateChannel
+                    setUpdateChannel(next)
+                    setSavedUpdateChannel(next)
+                    setUpdateResult(null)
+                    setUpdateError(null)
+                    notify(`Update channel set to ${CHANNEL_LABELS[next]}`)
+                  }}
+                >
+                  {UPDATE_CHANNELS.map((ch) => (
+                    <option key={ch} value={ch}>
+                      {CHANNEL_LABELS[ch]}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className={button}
+                  disabled={checkingUpdate}
+                  onClick={async () => {
+                    setCheckingUpdate(true)
+                    setUpdateError(null)
+                    try {
+                      const result = await updatesApi.checkForUpdate(updateChannel)
+                      setUpdateResult(result)
+                      if (!result.latestRelease) {
+                        notify(`No ${CHANNEL_LABELS[updateChannel]} release published yet`)
+                      } else if (result.hasUpdate) {
+                        notify(`Update available: ${result.latestRelease.tag_name}`)
+                      } else {
+                        notify(`Up to date on ${CHANNEL_LABELS[updateChannel]}`)
+                      }
+                    } catch (err) {
+                      const msg = err instanceof Error ? err.message : 'Failed to check for updates.'
+                      setUpdateError(msg)
+                    } finally {
+                      setCheckingUpdate(false)
+                    }
+                  }}
+                >
+                  {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+                </button>
+
+                {updateError && <p className="text-xs text-[#ffb5b8]">{updateError}</p>}
+
+                {updateResult && (
+                  <div className="border-t border-edge pt-2 text-xs">
+                    {!updateResult.latestRelease ? (
+                      <p className="text-muted">
+                        No <strong className="text-white">{CHANNEL_LABELS[updateResult.channel]}</strong> release
+                        found yet.
+                      </p>
+                    ) : updateResult.hasUpdate ? (
+                      <div className="grid gap-1.5">
+                        <p className="text-online">
+                          New {CHANNEL_LABELS[updateResult.channel]} build available:{' '}
+                          <strong className="font-mono text-white">{updateResult.latestRelease.tag_name}</strong>
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {(() => {
+                            const asset = findMatchingAsset(updateResult)
+                            return asset ? (
+                              <a
+                                href={asset.browser_download_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-ice underline hover:text-white"
+                              >
+                                Download {asset.name}
+                              </a>
+                            ) : null
+                          })()}
+                          <a
+                            href={updateResult.latestRelease.html_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-muted underline hover:text-white"
+                          >
+                            View release
+                          </a>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-muted">
+                        You are on the latest {CHANNEL_LABELS[updateResult.channel]} build (
+                        <span className="font-mono text-white">{updateResult.latestRelease.tag_name}</span>).
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <button
                 className={primary}
                 onClick={() => {

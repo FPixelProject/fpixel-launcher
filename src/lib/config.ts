@@ -1,8 +1,33 @@
 const DEFAULT_PLATFORM_API_URL = 'http://fpixel.nl:3000'
 const DEFAULT_ENGINE_WS_URL = 'ws://fpixel.nl:3001/ws'
+const DEFAULT_PACKAGES_REGISTRY_URL =
+  'https://raw.githubusercontent.com/FPixelProject/fpixel-packages-registry/main/registry.json'
 const DEVICE_ID_STORAGE_KEY = 'fpixel-device-id-v1'
+const UPDATE_CHANNEL_STORAGE_KEY = 'fpixel-update-channel-v1'
+const LAUNCHER_RELEASES_API_URL =
+  'https://api.github.com/repos/FPixelProject/fpixel-launcher/releases?per_page=30'
 
 export type PlatformOs = 'windows' | 'macos' | 'linux'
+export type UpdateChannel = 'stable' | 'beta' | 'canary'
+export const UPDATE_CHANNELS: UpdateChannel[] = ['stable', 'beta', 'canary']
+
+function inferUpdateChannelFromVersion(version: string): UpdateChannel {
+  const lower = version.toLowerCase()
+  if (lower.includes('-canary')) return 'canary'
+  if (lower.includes('-beta')) return 'beta'
+  return 'stable'
+}
+
+function parseUpdateChannel(raw: string | undefined, fallbackVersion: string): UpdateChannel {
+  const normalized = (raw || '').trim().toLowerCase()
+  if (normalized === 'stable' || normalized === 'beta' || normalized === 'canary') {
+    return normalized
+  }
+  return inferUpdateChannelFromVersion(fallbackVersion)
+}
+
+const resolvedAppVersion = (import.meta.env.VITE_APP_VERSION || '1.0.0-canary.1').trim()
+const resolvedUpdateChannel = parseUpdateChannel(import.meta.env.VITE_UPDATE_CHANNEL, resolvedAppVersion)
 
 export function isProductionBlocked(_url: string): boolean {
   return false
@@ -15,6 +40,8 @@ export function assertStagingUrl(rawUrl: string | undefined, fallback: string, _
 export const appConfig = {
   environment: 'production' as const,
   buildLabel: 'FPIXEL v3 / LIVE',
+  appVersion: resolvedAppVersion,
+  updateChannel: resolvedUpdateChannel,
   platformApiUrl: assertStagingUrl(
     import.meta.env.VITE_PLATFORM_API_URL,
     DEFAULT_PLATFORM_API_URL,
@@ -25,7 +52,25 @@ export const appConfig = {
     DEFAULT_ENGINE_WS_URL,
     'VITE_ENGINE_WS_URL',
   ),
-  packagesRegistryUrl: (import.meta.env.VITE_PACKAGES_REGISTRY_URL || '').trim(),
+  packagesRegistryUrl: (import.meta.env.VITE_PACKAGES_REGISTRY_URL || DEFAULT_PACKAGES_REGISTRY_URL).trim(),
+}
+
+export function getSavedUpdateChannel(): UpdateChannel {
+  try {
+    const raw = localStorage.getItem(UPDATE_CHANNEL_STORAGE_KEY)?.trim().toLowerCase()
+    if (raw === 'stable' || raw === 'beta' || raw === 'canary') return raw
+  } catch {
+    // ignore storage errors
+  }
+  return appConfig.updateChannel
+}
+
+export function setSavedUpdateChannel(channel: UpdateChannel): void {
+  try {
+    localStorage.setItem(UPDATE_CHANNEL_STORAGE_KEY, channel)
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function detectPlatformOs(): PlatformOs {
@@ -714,6 +759,93 @@ export const platformApi = {
 export const engineClient = {
   wsUrl: appConfig.engineWsUrl,
   connected: false,
+}
+
+export type ReleaseAssetInfo = {
+  name: string
+  browser_download_url: string
+  size: number
+}
+
+export type ReleaseCheckResult = {
+  channel: UpdateChannel
+  currentVersion: string
+  latestRelease: {
+    tag_name: string
+    name: string
+    html_url: string
+    published_at: string
+    assets: ReleaseAssetInfo[]
+  } | null
+  hasUpdate: boolean
+}
+
+function normalizeTagVersion(tag: string): string {
+  return tag.trim().replace(/^v/i, '')
+}
+
+export const updatesApi = {
+  async checkForUpdate(channel: UpdateChannel): Promise<ReleaseCheckResult> {
+    const response = await fetch(LAUNCHER_RELEASES_API_URL, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/vnd.github+json',
+      },
+    })
+    if (!response.ok) {
+      throw new Error(`Failed to check updates (HTTP ${response.status}).`)
+    }
+    const releases = (await response.json()) as Array<{
+      tag_name?: string
+      name?: string
+      html_url?: string
+      published_at?: string
+      draft?: boolean
+      prerelease?: boolean
+      assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>
+    }>
+
+    const matching = (Array.isArray(releases) ? releases : []).filter((rel) => {
+      if (rel.draft || !rel.tag_name) return false
+      const tag = rel.tag_name.toLowerCase()
+      if (channel === 'canary') return tag.includes('-canary')
+      if (channel === 'beta') return tag.includes('-beta')
+      return !rel.prerelease && !tag.includes('-')
+    })
+
+    const latest = matching[0]
+    if (!latest || !latest.tag_name || !latest.html_url) {
+      return {
+        channel,
+        currentVersion: appConfig.appVersion,
+        latestRelease: null,
+        hasUpdate: false,
+      }
+    }
+
+    const latestVersion = normalizeTagVersion(latest.tag_name)
+    const currentVersion = normalizeTagVersion(appConfig.appVersion)
+
+    return {
+      channel,
+      currentVersion: appConfig.appVersion,
+      latestRelease: {
+        tag_name: latest.tag_name,
+        name: latest.name || latest.tag_name,
+        html_url: latest.html_url,
+        published_at: latest.published_at || '',
+        assets: (latest.assets || [])
+          .filter((a): a is ReleaseAssetInfo => Boolean(a.name && a.browser_download_url))
+          .map((a) => ({
+            name: a.name,
+            browser_download_url: a.browser_download_url,
+            size: typeof a.size === 'number' ? a.size : 0,
+          })),
+      },
+      hasUpdate: latestVersion !== currentVersion,
+    }
+  },
 }
 
 export const packagesApi = {
