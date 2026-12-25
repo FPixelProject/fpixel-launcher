@@ -4,6 +4,7 @@ import {
   findMatchingReleaseAsset,
   getSavedUpdateChannel,
   installLauncherUpdate,
+  isWorldPackage,
   packagesApi,
   setSavedUpdateChannel,
   syncRuntimePackages,
@@ -13,7 +14,7 @@ import {
   type UpdateChannel,
 } from '../../lib/config'
 import { button, field, panel, primary } from '../../lib/styles'
-import type { Notify, RegistryPackage, RegistryPackageType } from '../../lib/types'
+import type { Notify, RegistryPackage, RegistryPackageType, World } from '../../lib/types'
 import { Icon } from '../ui/Icon'
 
 const CHANNEL_LABELS: Record<UpdateChannel, string> = {
@@ -26,7 +27,8 @@ function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
-const filters: ReadonlyArray<'All' | RegistryPackageType> = ['All', 'base', 'loader', 'core', 'gameplay', 'mod']
+type PackageFilter = 'All' | 'world' | RegistryPackageType
+const filters: ReadonlyArray<PackageFilter> = ['All', 'world', 'base', 'loader', 'core', 'gameplay', 'mod']
 
 const typeTone: Record<RegistryPackageType, string> = {
   base: 'text-gold',
@@ -36,20 +38,39 @@ const typeTone: Record<RegistryPackageType, string> = {
   mod: 'text-[#d6b8ff]',
 }
 
-export function Packages({ notify }: { notify: Notify }) {
+export function Packages({
+  notify,
+  requestedFilter = null,
+  targetWorld = null,
+  onToggleWorldPackage,
+  onClearTargetWorld,
+}: {
+  notify: Notify
+  requestedFilter?: { filter: PackageFilter; nonce: number } | null
+  targetWorld?: World | null
+  onToggleWorldPackage?: (world: World, packageId: string, add: boolean) => Promise<void>
+  onClearTargetWorld?: () => void
+}) {
   const registryUrl = appConfig.packagesRegistryUrl
   const [packages, setPackages] = useState<RegistryPackage[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
-  const [filter, setFilter] = useState<'All' | RegistryPackageType>('All')
+  const [filter, setFilter] = useState<PackageFilter>('All')
   const [selectedId, setSelectedId] = useState('')
   const [updatedAt, setUpdatedAt] = useState('')
+  const [busyPkgId, setBusyPkgId] = useState('')
   const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() => getSavedUpdateChannel())
   const [updateResult, setUpdateResult] = useState<ReleaseCheckResult | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [installingUpdate, setInstallingUpdate] = useState(false)
   const [syncingRuntime, setSyncingRuntime] = useState(false)
+
+  useEffect(() => {
+    if (requestedFilter) {
+      setFilter(requestedFilter.filter)
+    }
+  }, [requestedFilter])
 
   const checkLauncherUpdate = useCallback(
     async (channel: UpdateChannel, silent = false) => {
@@ -131,13 +152,19 @@ export function Packages({ notify }: { notify: Notify }) {
 
   const normalizedQuery = query.trim().toLowerCase()
   const visible = packages.filter((p) => {
-    const matchesFilter = filter === 'All' || p.type === filter
+    const matchesFilter =
+      filter === 'All'
+        ? true
+        : filter === 'world'
+          ? isWorldPackage(p)
+          : p.type === filter
     const matchesQuery =
       !normalizedQuery ||
-      `${p.id} ${p.name} ${p.description} ${p.type}`.toLowerCase().includes(normalizedQuery)
+      `${p.id} ${p.name} ${p.author} ${p.description} ${p.type}`.toLowerCase().includes(normalizedQuery)
     return matchesFilter && matchesQuery
   })
   const selected = visible.find((p) => p.id === selectedId) ?? visible[0] ?? null
+  const targetInstalledSet = new Set(targetWorld?.packages ?? [])
 
   return (
     <section aria-label="Package manager" className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
@@ -246,6 +273,24 @@ export function Packages({ notify }: { notify: Notify }) {
         </div>
       </div>
 
+      {targetWorld && (
+        <div className="bevel flex shrink-0 flex-wrap items-center justify-between gap-2 border-[#38627a] bg-[#132635] px-3 py-2 text-xs">
+          <span>
+            Managing world packages for <strong className="text-ice">{targetWorld.name}</strong>{' '}
+            <span className="font-mono text-muted">({targetInstalledSet.size} installed)</span>
+          </span>
+          {onClearTargetWorld && (
+            <button
+              type="button"
+              className={`${button} min-h-7! px-2.5! text-xs`}
+              onClick={onClearTargetWorld}
+            >
+              Done
+            </button>
+          )}
+        </div>
+      )}
+
       <div className={`${panel} flex shrink-0 flex-wrap items-center gap-1.5 p-2.5`}>
         <label className="relative min-w-[190px] flex-1">
           <Icon
@@ -309,32 +354,61 @@ export function Packages({ notify }: { notify: Notify }) {
               <ul className="grid gap-1.5">
                 {visible.map((p) => {
                   const isSelected = selected?.id === p.id
+                  const worldScoped = isWorldPackage(p)
+                  const isInstalledInTarget = targetInstalledSet.has(p.id)
                   return (
                     <li key={p.id}>
-                      <button
+                      <div
                         className={`flex w-full items-start justify-between gap-3 border p-2.5 text-left transition-colors ${
                           isSelected
                             ? 'border-[#467d97] bg-[#19303e]'
                             : 'border-[#363640] bg-slot hover:border-[#4b5563]'
                         }`}
-                        aria-pressed={isSelected}
-                        onClick={() => setSelectedId(p.id)}
                       >
-                        <div className="min-w-0 flex-1">
+                        <button
+                          type="button"
+                          className="min-w-0 flex-1 text-left"
+                          aria-pressed={isSelected}
+                          onClick={() => setSelectedId(p.id)}
+                        >
                           <div className="flex flex-wrap items-center gap-2">
                             <strong className="truncate text-sm text-white">{p.name}</strong>
                             <span className={`font-mono text-[11px] font-bold uppercase ${typeTone[p.type]}`}>
                               {p.type}
                             </span>
+                            {worldScoped && (
+                              <span className="border border-[#38627a] bg-[#0d2533] px-1 py-0.5 font-mono text-[9px] font-bold text-ice uppercase">
+                                World
+                              </span>
+                            )}
                           </div>
-                          <div className="mt-0.5 truncate font-mono text-xs text-muted">{p.id}</div>
+                          <div className="mt-0.5 truncate font-mono text-xs text-muted">
+                            {p.id} · by {p.author}
+                          </div>
                           <p className="mt-1 line-clamp-2 text-xs text-muted">{p.description}</p>
-                        </div>
-                        <div className="shrink-0 text-right font-mono text-xs">
+                        </button>
+                        <div className="flex shrink-0 flex-col items-end gap-1.5 text-right font-mono text-xs">
                           <div className="text-ice">v{p.latest}</div>
                           <div className="text-muted">MC {p.target_version}</div>
+                          {targetWorld && onToggleWorldPackage && worldScoped && (
+                            <button
+                              type="button"
+                              className={`${isInstalledInTarget ? button : primary} min-h-7! px-2! text-[11px]`}
+                              disabled={busyPkgId === p.id}
+                              onClick={async () => {
+                                setBusyPkgId(p.id)
+                                try {
+                                  await onToggleWorldPackage(targetWorld, p.id, !isInstalledInTarget)
+                                } finally {
+                                  setBusyPkgId('')
+                                }
+                              }}
+                            >
+                              {isInstalledInTarget ? 'Remove' : '+ Add'}
+                            </button>
+                          )}
                         </div>
-                      </button>
+                      </div>
                     </li>
                   )
                 })}
@@ -368,7 +442,20 @@ export function Packages({ notify }: { notify: Notify }) {
                 <dt className="text-muted">Version</dt>
                 <dd className="font-mono text-ice">v{selected.latest}</dd>
                 <dt className="text-muted">Author</dt>
-                <dd>{selected.author}</dd>
+                <dd>
+                  {selected.author_url ? (
+                    <a
+                      href={selected.author_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-ice underline hover:text-white"
+                    >
+                      {selected.author}
+                    </a>
+                  ) : (
+                    selected.author
+                  )}
+                </dd>
                 <dt className="text-muted">SHA-256</dt>
                 <dd className="truncate font-mono text-[#d3dce6]" title={selected.sha256}>
                   {selected.sha256.slice(0, 16)}…
@@ -380,6 +467,30 @@ export function Packages({ notify }: { notify: Notify }) {
                   </>
                 )}
               </dl>
+
+              {targetWorld && onToggleWorldPackage && isWorldPackage(selected) && (
+                <button
+                  type="button"
+                  className={targetInstalledSet.has(selected.id) ? button : primary}
+                  disabled={busyPkgId === selected.id}
+                  onClick={async () => {
+                    setBusyPkgId(selected.id)
+                    try {
+                      await onToggleWorldPackage(
+                        targetWorld,
+                        selected.id,
+                        !targetInstalledSet.has(selected.id),
+                      )
+                    } finally {
+                      setBusyPkgId('')
+                    }
+                  }}
+                >
+                  {targetInstalledSet.has(selected.id)
+                    ? `Remove from ${targetWorld.name}`
+                    : `+ Add to ${targetWorld.name}`}
+                </button>
+              )}
 
               {selected.mojang_manifest && (
                 <div className="recess grid gap-1.5 border-[#5a492c]! bg-[#241e16] p-2.5 text-xs">

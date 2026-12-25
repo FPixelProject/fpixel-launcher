@@ -189,6 +189,7 @@ export type CloudWorldApi = {
     keep_inventory?: boolean
     mob_griefing?: boolean
     daylight_cycle?: boolean
+    packages?: string[]
   } | null
   storage_size_bytes: number
   connect_host: string | null
@@ -393,6 +394,7 @@ export const platformApi = {
         keep_inventory?: boolean
         mob_griefing?: boolean
         daylight_cycle?: boolean
+        packages?: string[]
       }
     },
   ): Promise<{ world: CloudWorldApi }> {
@@ -518,6 +520,7 @@ export const platformApi = {
         keep_inventory?: boolean
         mob_griefing?: boolean
         daylight_cycle?: boolean
+        packages?: string[]
       }
     },
   ): Promise<{ world: CloudWorldApi }> {
@@ -940,6 +943,13 @@ export async function onLauncherUpdateProgress(
   })
 }
 
+export function isWorldPackage(pkg: {
+  scope?: 'world' | 'launcher' | 'runtime'
+  type: 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
+}): boolean {
+  return pkg.scope === 'world' || pkg.type === 'mod' || pkg.type === 'gameplay'
+}
+
 export const packagesApi = {
   registryUrl: appConfig.packagesRegistryUrl,
 
@@ -950,10 +960,12 @@ export const packagesApi = {
       id: string
       name: string
       type: 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
+      scope?: 'world' | 'launcher' | 'runtime'
       latest: string
       target_version: string
       description: string
       author: string
+      author_url?: string
       dependencies: string[]
       sha256: string
       entrypoint?: string
@@ -991,10 +1003,12 @@ export const packagesApi = {
         id: string
         name: string
         type: 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
+        scope?: 'world' | 'launcher' | 'runtime'
         latest: string
         target_version: string
         description: string
         author: string
+        author_url?: string
         dependencies: string[]
         sha256: string
         entrypoint?: string

@@ -149,6 +149,7 @@ export type LocalWorldStartParams = {
   gamemode?: string
   difficulty?: string
   pvp?: boolean
+  packages?: string[]
   runtimeImage?: string
   engineWsUrl?: string
   accessToken?: string
@@ -168,6 +169,7 @@ export async function startLocalSingleplayerWorld(
       gamemode: params.gamemode || null,
       difficulty: params.difficulty || null,
       pvp: typeof params.pvp === 'boolean' ? params.pvp : null,
+      packages: params.packages || null,
       runtime_image: params.runtimeImage || null,
       engine_ws_url: params.engineWsUrl || null,
       access_token: params.accessToken || null,

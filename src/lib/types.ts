@@ -70,6 +70,7 @@ export type World = {
   owner?: WorldOwner
   members?: WorldMember[]
   rules?: WorldRules
+  packages?: string[]
 }
 
 export type GuestInvite = {
@@ -282,10 +283,12 @@ export type RegistryPackage = {
   id: string
   name: string
   type: RegistryPackageType
+  scope?: 'world' | 'launcher' | 'runtime'
   latest: string
   target_version: string
   description: string
   author: string
+  author_url?: string
   dependencies: string[]
   sha256: string
   entrypoint?: string

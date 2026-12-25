@@ -26,6 +26,7 @@ pub struct LocalWorldStartRequest {
     pub gamemode: Option<String>,
     pub difficulty: Option<String>,
     pub pvp: Option<bool>,
+    pub packages: Option<Vec<String>>,
     pub runtime_image: Option<String>,
     pub engine_ws_url: Option<String>,
     pub access_token: Option<String>,
@@ -614,6 +615,108 @@ fn migrate_legacy_world_gen_settings(world_dir: &Path) {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct RegistryIndex {
+    packages: Vec<RegistryPkgEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RegistryPkgEntry {
+    id: String,
+    sha256: String,
+    download_url: Option<String>,
+}
+
+const DEFAULT_PACKAGES_REGISTRY_URL: &str =
+    "https://raw.githubusercontent.com/FPixelProject/fpixel-packages-registry/main/registry.json";
+
+async fn sync_world_lua_packages(world_dir: &Path, enabled_ids: &[String]) {
+    let lua_dir = world_dir.join("mods").join("lua");
+    let _ = tokio::fs::create_dir_all(&lua_dir).await;
+
+    let clean_ids: Vec<String> = enabled_ids
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        })
+        .collect();
+
+    if let Ok(mut rd) = tokio::fs::read_dir(&lua_dir).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("lua") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if !clean_ids.iter().any(|id| id == stem) {
+                        let _ = tokio::fs::remove_file(&path).await;
+                    }
+                }
+            }
+        }
+    }
+
+    if clean_ids.is_empty() {
+        return;
+    }
+
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(15))
+        .user_agent("FPixel-v3-Launcher/1.0")
+        .build()
+    else {
+        return;
+    };
+
+    let Ok(resp) = client.get(DEFAULT_PACKAGES_REGISTRY_URL).send().await else {
+        return;
+    };
+    if !resp.status().is_success() {
+        return;
+    }
+    let Ok(registry) = resp.json::<RegistryIndex>().await else {
+        return;
+    };
+
+    for pkg_id in clean_ids {
+        let Some(pkg) = registry.packages.iter().find(|p| p.id.eq_ignore_ascii_case(&pkg_id)) else {
+            continue;
+        };
+        let Some(url_str) = pkg.download_url.as_deref().filter(|u| u.ends_with(".lua")) else {
+            continue;
+        };
+        let Ok(url) = reqwest::Url::parse(url_str) else {
+            continue;
+        };
+        if url.scheme() != "https"
+            || !matches!(
+                url.host_str().unwrap_or(""),
+                "raw.githubusercontent.com" | "github.com"
+            )
+        {
+            continue;
+        }
+        let dest = lua_dir.join(format!("{pkg_id}.lua"));
+        let expected_sha = pkg.sha256.trim().to_ascii_lowercase();
+        if let Ok(existing) = tokio::fs::read(&dest).await {
+            if expected_sha.len() == 64 && crate::updater::sha256_hex(&existing) == expected_sha {
+                continue;
+            }
+        }
+        if let Ok(file_resp) = client.get(url).send().await {
+            if file_resp.status().is_success() {
+                if let Ok(bytes) = file_resp.bytes().await {
+                    if expected_sha.len() != 64 || crate::updater::sha256_hex(&bytes) == expected_sha {
+                        let _ = tokio::fs::write(&dest, &bytes).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn start_local_singleplayer_world(
     app: AppHandle,
@@ -717,6 +820,7 @@ pub async fn start_local_singleplayer_world(
     let world_dir = app_data_dir.join("singleplayer-worlds").join(&world_id);
     std::fs::create_dir_all(world_dir.join("mods").join("lua"))
         .map_err(|e| format!("Failed to create local singleplayer directory: {e}"))?;
+    sync_world_lua_packages(&world_dir, request.packages.as_deref().unwrap_or(&[])).await;
     cleanup_orphaned_world_process(&world_dir).await;
     migrate_legacy_world_gen_settings(&world_dir);
     let world_dir_str = world_dir.display().to_string();
@@ -897,6 +1001,7 @@ mod tests {
                 gamemode: None,
                 difficulty: Some("Hard".to_string()),
                 pvp: Some(true),
+                packages: None,
                 runtime_image: None,
                 engine_ws_url: None,
                 access_token: None,
@@ -919,6 +1024,7 @@ mod tests {
                 gamemode: None,
                 difficulty: Some("Peaceful".to_string()),
                 pvp: Some(false),
+                packages: None,
                 runtime_image: None,
                 engine_ws_url: None,
                 access_token: None,
@@ -943,6 +1049,7 @@ mod tests {
                 gamemode: Some("survival".to_string()),
                 difficulty: Some("normal".to_string()),
                 pvp: Some(true),
+                packages: None,
                 runtime_image: None,
                 engine_ws_url: None,
                 access_token: None,

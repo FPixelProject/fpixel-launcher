@@ -184,6 +184,8 @@ export function Worlds({
   accessToken,
   launchingWorldName,
   onPlayWorld,
+  onToggleWorldPackage,
+  onBrowseWorldPackages,
 }: {
   user: AuthProfile
   worlds: World[]
@@ -192,6 +194,8 @@ export function Worlds({
   accessToken?: string
   launchingWorldName?: string
   onPlayWorld?: (world: World) => void
+  onToggleWorldPackage?: (world: World, packageId: string, add: boolean) => Promise<void>
+  onBrowseWorldPackages?: (world: World) => void
 }) {
   const [live, setLive] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -234,6 +238,7 @@ export function Worlds({
           connectAddress: w.connect_address,
           owner: w.owner,
           members: w.members,
+          packages: w.settings?.packages ?? [],
           rules: w.settings
             ? {
                 ...defaultRules,
@@ -732,7 +737,25 @@ export function Worlds({
                   notify(`Settings saved for ${current.name}`)
                 }}
               />
-              <WorldPluginsList worldId={current.worldId} accessToken={accessToken} />
+              <WorldPluginsList
+                worldId={current.worldId}
+                accessToken={accessToken}
+                installedPackageIds={current.packages ?? []}
+                canEdit={Boolean(!current.owner || current.owner.fpixel_uuid === user.fpixel_uuid)}
+                onTogglePackage={
+                  onToggleWorldPackage
+                    ? (packageId, add) => onToggleWorldPackage(current, packageId, add)
+                    : undefined
+                }
+                onAddMorePackages={
+                  onBrowseWorldPackages
+                    ? () => {
+                        setDetail('')
+                        onBrowseWorldPackages(current)
+                      }
+                    : undefined
+                }
+              />
             </div>
           </div>
         </Modal>

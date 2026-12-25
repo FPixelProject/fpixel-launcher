@@ -159,6 +159,7 @@ function mapCloudWorldApi(w: CloudWorldApi): World {
     connectAddress: w.connect_address,
     owner: w.owner,
     members: w.members,
+    packages: w.settings?.packages ?? [],
     rules: w.settings
       ? {
           ...defaultRules,
@@ -228,6 +229,11 @@ export default function App() {
   const [launchProgress, setLaunchProgress] = useState<LaunchProgressEvent | null>(null)
   const [launchingWorld, setLaunchingWorld] = useState('')
   const [crashReport, setCrashReport] = useState<MinecraftExitedEvent | null>(null)
+  const [packageTargetWorldId, setPackageTargetWorldId] = useState('')
+  const [requestedPackageFilter, setRequestedPackageFilter] = useState<{
+    filter: 'All' | 'world' | 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
+    nonce: number
+  } | null>(null)
   const [availableUpdate, setAvailableUpdate] = useState<ReleaseCheckResult | null>(null)
   const [updateDismissed, setUpdateDismissed] = useState(false)
   const [updatingApp, setUpdatingApp] = useState(false)
@@ -928,6 +934,7 @@ export default function App() {
           gamemode: target.rules?.gamemode,
           difficulty: target.rules?.difficulty,
           pvp: target.rules?.pvp,
+          packages: target.packages ?? [],
           engineWsUrl: appConfig.engineWsUrl,
           accessToken: activeSession.accessToken,
         })
@@ -1096,6 +1103,44 @@ export default function App() {
       setLaunchingWorld('')
       notify(err instanceof Error ? err.message : 'Failed to launch Minecraft.')
     }
+  }
+
+  async function handleToggleWorldPackage(target: World, packageId: string, add: boolean) {
+    if (!session || session.profile.isOfflinePreview || !target.worldId) {
+      notify('Connect to a live session to modify world packages.')
+      return
+    }
+    const existing = target.packages ?? []
+    const nextPackages = add
+      ? Array.from(new Set([...existing, packageId]))
+      : existing.filter((id) => id !== packageId)
+    try {
+      const fresh = await ensureFreshSession(session)
+      if (fresh !== session) {
+        sessionRef.current = fresh
+        setSession(fresh)
+      }
+      const res = await platformApi.updateCloudWorld(fresh.accessToken, target.worldId, {
+        settings: { packages: nextPackages },
+      })
+      const updated = mapCloudWorldApi(res.world)
+      setWorlds((prev) => prev.map((w) => (w.worldId === updated.worldId ? updated : w)))
+      setEditingSolo((prev) => (prev?.worldId === updated.worldId ? updated : prev))
+      notify(
+        add
+          ? `Added ${packageId} to ${updated.name}.`
+          : `Removed ${packageId} from ${updated.name}.`,
+      )
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `Failed to update packages for ${target.name}.`)
+    }
+  }
+
+  function handleBrowseWorldPackages(target: World) {
+    setEditingSolo(null)
+    setPackageTargetWorldId(target.worldId || '')
+    setRequestedPackageFilter({ filter: 'world', nonce: Date.now() })
+    setPage(5)
   }
 
   async function handleCreateSingleplayerWorld(e: React.FormEvent) {
@@ -1614,6 +1659,8 @@ export default function App() {
                   onPlayWorld={(world) => {
                     void handleStartAndJoinWorld(world)
                   }}
+                  onToggleWorldPackage={handleToggleWorldPackage}
+                  onBrowseWorldPackages={handleBrowseWorldPackages}
                 />
               </div>
               <div hidden={page !== 3}>
@@ -1642,7 +1689,13 @@ export default function App() {
                 />
               </div>
               <div hidden={page !== 5} className="h-full">
-                <Packages notify={notify} />
+                <Packages
+                  notify={notify}
+                  requestedFilter={requestedPackageFilter}
+                  targetWorld={worlds.find((w) => w.worldId === packageTargetWorldId) ?? null}
+                  onToggleWorldPackage={handleToggleWorldPackage}
+                  onClearTargetWorld={() => setPackageTargetWorldId('')}
+                />
               </div>
             </div>
 
@@ -1949,7 +2002,14 @@ export default function App() {
               </button>
             </form>
             <div className="grid gap-3 content-start">
-              <WorldPluginsList worldId={editingSolo.worldId} accessToken={session.accessToken} />
+              <WorldPluginsList
+                worldId={editingSolo.worldId}
+                accessToken={session.accessToken}
+                installedPackageIds={editingSolo.packages ?? []}
+                canEdit={true}
+                onTogglePackage={(packageId, add) => handleToggleWorldPackage(editingSolo, packageId, add)}
+                onAddMorePackages={() => handleBrowseWorldPackages(editingSolo)}
+              />
               <div className="recess grid gap-2 bg-slot p-3 text-xs text-muted">
                 <div>
                   <strong className="text-white">Template:</strong> {editingSolo.type}
