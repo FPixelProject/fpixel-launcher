@@ -160,19 +160,22 @@ fn pick_free_local_port() -> Result<u16, String> {
     Ok(port)
 }
 
-async fn ensure_java_available() -> Result<(), String> {
-    let out = Command::new("java")
-        .arg("-version")
-        .output()
-        .await
-        .map_err(|_| {
-            "Java is not installed or not in PATH. Install Java 25 to host local singleplayer worlds."
-                .to_string()
-        })?;
-    if !out.status.success() {
-        return Err("Java runtime failed to execute (java -version).".to_string());
+async fn ensure_java_available(app: &AppHandle) -> Result<PathBuf, String> {
+    let java_bin = crate::launcher::resolve_java_binary(app);
+    let mut cmd = Command::new(&java_bin);
+    cmd.arg("-version");
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000);
     }
-    Ok(())
+    let out = cmd.output().await.map_err(|_| {
+        "Java is not installed or not in PATH. Install Java 25 (or update FPixel Launcher with bundled JRE 25) to host local singleplayer worlds."
+            .to_string()
+    })?;
+    if !out.status.success() {
+        return Err(format!("Java runtime failed to execute ({} -version).", java_bin.display()));
+    }
+    Ok(java_bin)
 }
 
 fn collect_jar_paths(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -746,7 +749,7 @@ pub async fn start_local_singleplayer_world(
     if world_id.is_empty() {
         return Err("world_id is required".to_string());
     }
-    ensure_java_available().await?;
+    let java_bin = ensure_java_available(&app).await?;
 
     let app_data_dir = app
         .path()
@@ -907,7 +910,7 @@ pub async fn start_local_singleplayer_world(
         Err(_) => (Stdio::null(), Stdio::null()),
     };
 
-    let mut cmd = Command::new("java");
+    let mut cmd = Command::new(&java_bin);
     cmd.arg(format!("-javaagent:{}", jvm_arg_path(&runtime_agent)))
         .arg(format!("-Dfpixel.forwarding.secret={forwarding_secret}"))
         .arg(format!("-Dfpixel.world.id={world_id}"))

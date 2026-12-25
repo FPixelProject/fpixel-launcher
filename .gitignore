@@ -1,6 +1,8 @@
 node_modules
 dist
 src-tauri/target
+src-tauri/resources/jre25/*
+!src-tauri/resources/jre25/.keep
 .env
 .env.local
 .env.staging

@@ -954,11 +954,58 @@ fn collect_crash_context(
     (None, None)
 }
 
-async fn run_java_check() -> JavaInfo {
-    let output = tokio::process::Command::new("java")
-        .arg("-version")
-        .output()
-        .await;
+fn java_binary_filename() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "java.exe"
+    } else {
+        "java"
+    }
+}
+
+fn pick_java_binary_from_candidates(candidates: &[PathBuf]) -> PathBuf {
+    for candidate in candidates {
+        if candidate.is_file() {
+            return crate::local_world::clean_path_for_jvm(candidate);
+        }
+    }
+    PathBuf::from("java")
+}
+
+pub fn resolve_java_binary(app: &AppHandle) -> PathBuf {
+    let exe = java_binary_filename();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("resources").join("jre25").join("bin").join(exe));
+        candidates.push(res_dir.join("jre25").join("bin").join(exe));
+        candidates.push(
+            res_dir
+                .join("resources")
+                .join("jre25")
+                .join("Contents")
+                .join("Home")
+                .join("bin")
+                .join(exe),
+        );
+    }
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("jre25")
+            .join("bin")
+            .join(exe),
+    );
+    pick_java_binary_from_candidates(&candidates)
+}
+
+async fn run_java_check(app: &AppHandle) -> JavaInfo {
+    let java_bin = resolve_java_binary(app);
+    let mut cmd = tokio::process::Command::new(&java_bin);
+    cmd.arg("-version");
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    let output = cmd.output().await;
     match output {
         Ok(out) => {
             let combined = format!(
@@ -987,8 +1034,8 @@ async fn run_java_check() -> JavaInfo {
 }
 
 #[tauri::command]
-pub async fn check_java() -> Result<JavaInfo, String> {
-    Ok(run_java_check().await)
+pub async fn check_java(app: AppHandle) -> Result<JavaInfo, String> {
+    Ok(run_java_check(&app).await)
 }
 
 #[tauri::command]
@@ -1114,9 +1161,9 @@ pub async fn launch_minecraft(
     )
     .await;
 
-    let java = run_java_check().await;
+    let java = run_java_check(&app).await;
     if !java.available {
-        let err = "Java runtime not found on PATH. Install Java 25 (OpenJDK 25) and try again.".to_string();
+        let err = "Java runtime not found. Install Java 25 (or reinstall FPixel Launcher with bundled JRE 25) and try again.".to_string();
         set_progress(
             &app,
             &state,
@@ -1632,8 +1679,9 @@ async fn execute_launch(
 
     *state.ipc.lock().await = ipc_creds;
 
+    let java_bin = resolve_java_binary(&app);
     let launched_at = std::time::SystemTime::now();
-    let mut child = tokio::process::Command::new("java")
+    let mut child = tokio::process::Command::new(&java_bin)
         .args(&jvm_and_game_args)
         .current_dir(&instance_dir)
         .stdin(Stdio::null())
@@ -1960,5 +2008,27 @@ mod tests {
             migrated,
             "resourcePacks:[\"vanilla\",\"file/CustomPack.zip\",\"file/FPixel-Default-Dark-26.3.zip\"]\n"
         );
+    }
+
+    #[test]
+    fn resolves_bundled_java_binary_or_falls_back_to_path() {
+        let missing = vec![
+            PathBuf::from("/nonexistent/fpixel/jre25/bin/java"),
+            PathBuf::from("/also-missing/jre25/bin/java"),
+        ];
+        assert_eq!(pick_java_binary_from_candidates(&missing), PathBuf::from("java"));
+
+        let tmp = std::env::temp_dir().join(format!("fpixel-java-test-{}", generate_ipc_token()));
+        let bin_dir = tmp.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let fake_java = bin_dir.join(java_binary_filename());
+        std::fs::write(&fake_java, b"").unwrap();
+
+        let found = pick_java_binary_from_candidates(&[
+            PathBuf::from("/nonexistent/jre25/bin/java"),
+            fake_java.clone(),
+        ]);
+        assert_eq!(found, crate::local_world::clean_path_for_jvm(&fake_java));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
