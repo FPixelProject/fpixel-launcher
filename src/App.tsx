@@ -320,17 +320,23 @@ export default function App() {
   }, [notify])
 
   const refreshGuestInvites = useCallback(async () => {
-    if (!session || session.profile.isOfflinePreview) {
+    const current = sessionRef.current
+    if (!current || current.profile.isOfflinePreview) {
       setGuestInvites({ incoming: [], outgoing: [] })
       return
     }
     try {
-      const res = await platformApi.getGuestInvites(session.accessToken)
+      const fresh = await ensureFreshSession(current)
+      if (fresh !== current) {
+        sessionRef.current = fresh
+        setSession(fresh)
+      }
+      const res = await platformApi.getGuestInvites(fresh.accessToken)
       setGuestInvites({ incoming: res.incoming, outgoing: res.outgoing })
     } catch {
       // keep existing invites on transient errors
     }
-  }, [session?.accessToken, session?.profile.isOfflinePreview])
+  }, [])
 
   useEffect(() => {
     if (!verifyingSession || !session || session.profile.isOfflinePreview) return
@@ -506,7 +512,7 @@ export default function App() {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.profile.fpixel_uuid, session?.profile.isOfflinePreview])
+  }, [session?.profile.fpixel_uuid, session?.profile.isOfflinePreview, verifyingSession])
 
   useEffect(() => {
     let unlisten: (() => void) | undefined
@@ -629,9 +635,16 @@ export default function App() {
   }, [binds, profile, session])
 
   useEffect(() => {
-    if (!session || session.profile.isOfflinePreview) return
+    const currentSession = sessionRef.current
+    if (!currentSession || currentSession.profile.isOfflinePreview || verifyingSession) return
     const current = activeSessionWorld
-    void ensureFreshSession(session).then((fresh) => {
+    let active = true
+    void ensureFreshSession(currentSession).then((fresh) => {
+      if (!active) return
+      if (fresh !== currentSession) {
+        sessionRef.current = fresh
+        setSession(fresh)
+      }
       platformApi
         .updatePresence(fresh.accessToken, current
           ? {
@@ -646,9 +659,29 @@ export default function App() {
               activity_label: 'In Launcher',
             })
         .catch(() => {})
+      if (!current) {
+        platformApi
+          .getGuestInvites(fresh.accessToken)
+          .then((res) => {
+            if (active) setGuestInvites({ incoming: res.incoming, outgoing: res.outgoing })
+          })
+          .catch(() => {})
+        platformApi
+          .getParty(fresh.accessToken)
+          .then((res) => {
+            if (active) {
+              setPartyState(res.party)
+              setIncomingPartyInvites(res.incoming_invites)
+            }
+          })
+          .catch(() => {})
+      }
     })
+    return () => {
+      active = false
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSessionWorld?.worldId, activeSessionWorld?.name, session?.profile.fpixel_uuid, session?.profile.isOfflinePreview])
+  }, [activeSessionWorld?.worldId, activeSessionWorld?.name, session?.profile.fpixel_uuid, session?.profile.isOfflinePreview, verifyingSession])
 
   function handleLogout() {
     if (session && !session.profile.isOfflinePreview) {
@@ -667,7 +700,17 @@ export default function App() {
   }
 
   async function refreshPartyState(token?: string) {
-    const activeToken = token || session?.accessToken
+    let activeToken = token
+    if (!activeToken) {
+      const current = sessionRef.current
+      if (!current || current.profile.isOfflinePreview) return
+      const fresh = await ensureFreshSession(current)
+      if (fresh !== current) {
+        sessionRef.current = fresh
+        setSession(fresh)
+      }
+      activeToken = fresh.accessToken
+    }
     if (!activeToken || activeToken === 'dev-offline-preview-token') return
     try {
       const res = await platformApi.getParty(activeToken)

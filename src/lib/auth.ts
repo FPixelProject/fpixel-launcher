@@ -139,32 +139,79 @@ export async function refreshStoredProfile(session: AuthSession): Promise<AuthSe
   return next
 }
 
+let inFlightRefresh: { uuid: string; promise: Promise<AuthSession> } | null = null
+
+function hasFreshAccessToken(session: AuthSession): boolean {
+  if (!session.expiresAt) return false
+  const expiresMs = Date.parse(session.expiresAt)
+  return !Number.isNaN(expiresMs) && expiresMs - Date.now() > 60_000
+}
+
 export async function ensureFreshSession(session: AuthSession, force = false): Promise<AuthSession> {
   if (session.profile.isOfflinePreview || !session.refreshToken) {
     return session
   }
-  if (!force && session.expiresAt) {
-    const expiresMs = Date.parse(session.expiresAt)
-    if (!Number.isNaN(expiresMs) && expiresMs - Date.now() > 60_000) {
-      return session
-    }
+
+  const stored = loadStoredSession()
+  if (
+    !force &&
+    stored &&
+    stored.profile.fpixel_uuid === session.profile.fpixel_uuid &&
+    hasFreshAccessToken(stored)
+  ) {
+    return stored
   }
-  try {
-    const refreshed = await platformApi.refresh(session.refreshToken)
-    const next: AuthSession = {
-      ...session,
-      accessToken: refreshed.session.access_token,
-      refreshToken: refreshed.refresh_token,
-      expiresAt: refreshed.session.expires_at,
-    }
-    saveStoredSession(next)
-    return next
-  } catch (err) {
-    if (err instanceof PlatformApiError && (err.statusCode === 401 || err.statusCode === 403)) {
-      clearStoredSession()
-    }
+
+  if (!force && hasFreshAccessToken(session)) {
     return session
   }
+
+  if (inFlightRefresh && inFlightRefresh.uuid === session.profile.fpixel_uuid) {
+    return inFlightRefresh.promise
+  }
+
+  const refreshTokenToUse =
+    stored && stored.profile.fpixel_uuid === session.profile.fpixel_uuid && stored.refreshToken
+      ? stored.refreshToken
+      : session.refreshToken
+
+  const refreshPromise = (async (): Promise<AuthSession> => {
+    try {
+      const refreshed = await platformApi.refresh(refreshTokenToUse)
+      const next: AuthSession = {
+        ...session,
+        accessToken: refreshed.session.access_token,
+        refreshToken: refreshed.refresh_token,
+        expiresAt: refreshed.session.expires_at,
+      }
+      saveStoredSession(next)
+      return next
+    } catch (err) {
+      if (err instanceof PlatformApiError && (err.statusCode === 401 || err.statusCode === 403)) {
+        const latestStored = loadStoredSession()
+        if (
+          latestStored &&
+          latestStored.profile.fpixel_uuid === session.profile.fpixel_uuid &&
+          latestStored.refreshToken !== refreshTokenToUse &&
+          hasFreshAccessToken(latestStored)
+        ) {
+          return latestStored
+        }
+        clearStoredSession()
+      }
+      return session
+    } finally {
+      if (inFlightRefresh?.uuid === session.profile.fpixel_uuid) {
+        inFlightRefresh = null
+      }
+    }
+  })()
+
+  inFlightRefresh = {
+    uuid: session.profile.fpixel_uuid,
+    promise: refreshPromise,
+  }
+  return refreshPromise
 }
 
 export async function verifyStoredSession(session: AuthSession): Promise<AuthSession | null> {
