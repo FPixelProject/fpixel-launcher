@@ -149,7 +149,7 @@ public final class FPixelWorldMapManager {
     private static synchronized void ensureStorageMatches(Minecraft mc) {
         String dim = getCurrentDimensionKey(mc);
         Path worldDir = FPixelClientRuntime.resolveWorldStorageDir(mc);
-        Path targetDir = worldDir.resolve("explored-chunks").resolve(FPixelClientRuntime.sanitizeKey(dim));
+        Path targetDir = worldDir.resolve("explored-chunks-v2").resolve(FPixelClientRuntime.sanitizeKey(dim));
         if (targetDir.equals(activeChunksDir) && dim.equals(activeDimension)) {
             return;
         }
@@ -254,39 +254,94 @@ public final class FPixelWorldMapManager {
         boolean chunkChanged = false;
         int baseX = cx * 16;
         int baseZ = cz * 16;
+        short[] prevHeights = ec.heights.clone();
+        BlockState[] states = new BlockState[256];
 
+        // Pass 1: collect surface heights and block states for smooth 2D directional shading
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int wx = baseX + lx;
                 int wz = baseZ + lz;
                 int surfaceY = findSurfaceY(level, wx, wz, playerY, isNether, pos);
                 pos.set(wx, surfaceY, wz);
-                BlockState state = level.getBlockState(pos);
+                int idx = lz * 16 + lx;
+                states[idx] = level.getBlockState(pos);
+                short sy = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, surfaceY));
+                ec.heights[idx] = sy;
+            }
+        }
+
+        // Cross-chunk neighbor caches for seamless borders
+        ExploredChunk northChunk = explored.get(chunkKey(cx, cz - 1));
+        ExploredChunk westChunk = explored.get(chunkKey(cx - 1, cz));
+
+        // Pass 2: Xaero-style continuous topographic slope shading & smooth water depth gradient
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int idx = lz * 16 + lx;
+                int wx = baseX + lx;
+                int wz = baseZ + lz;
+                int surfaceY = ec.heights[idx];
+                BlockState state = states[idx];
+                pos.set(wx, surfaceY, wz);
                 MapColor mapColor = state.getMapColor(level, pos);
+
+                int northY = lz > 0
+                    ? ec.heights[(lz - 1) * 16 + lx]
+                    : (northChunk != null ? northChunk.heights[15 * 16 + lx] : surfaceY);
+                int westY = lx > 0
+                    ? ec.heights[lz * 16 + (lx - 1)]
+                    : (westChunk != null ? westChunk.heights[lz * 16 + 15] : surfaceY);
 
                 int argb;
                 if (mapColor == null || mapColor.col == 0) {
-                    argb = 0xFF131822;
-                } else {
-                    MapColor.Brightness brightness = MapColor.Brightness.NORMAL;
-                    int northY = (lz > 0) ? ec.heights[(lz - 1) * 16 + lx] : surfaceY;
-                    if (state.is(Blocks.WATER)) {
-                        int depth = computeWaterDepth(level, wx, surfaceY, wz, pos);
-                        brightness = depth > 6 ? MapColor.Brightness.LOWEST
-                            : (depth > 3 ? MapColor.Brightness.LOW : MapColor.Brightness.NORMAL);
-                    } else if (surfaceY > northY) {
-                        brightness = MapColor.Brightness.HIGH;
-                    } else if (surfaceY < northY) {
-                        brightness = MapColor.Brightness.LOW;
+                    argb = 0xFF0E131D;
+                } else if (state.is(Blocks.WATER)) {
+                    int depth = computeWaterDepth(level, wx, surfaceY, wz, pos);
+                    float t = Math.min(1.0f, depth / 14.0f);
+                    // Smooth shallow-to-deep blue gradient (#3574B8 -> #183A72)
+                    int r = Math.round(0x35 + (0x18 - 0x35) * t);
+                    int g = Math.round(0x74 + (0x3A - 0x74) * t);
+                    int b = Math.round(0xB8 + (0x72 - 0xB8) * t);
+                    // Subtle shoreline brighten next to higher land
+                    if (northY > surfaceY || westY > surfaceY) {
+                        r = Math.min(255, r + 14);
+                        g = Math.min(255, g + 16);
+                        b = Math.min(255, b + 12);
                     }
-                    argb = mapColor.calculateARGBColor(brightness) | 0xFF000000;
+                    argb = 0xFF000000 | (r << 16) | (g << 8) | b;
+                } else {
+                    int base = mapColor.col;
+                    float r = ((base >>> 16) & 0xFF);
+                    float g = ((base >>> 8) & 0xFF);
+                    float b = (base & 0xFF);
+
+                    // Dark-mode natural exposure balance + richer canopy contrast for leaves
+                    String descId = state.getBlock().getDescriptionId();
+                    float exposure = descId != null && descId.contains("leaves") ? 0.84f : 0.90f;
+
+                    // Continuous 2D directional slope lighting
+                    float dhN = surfaceY - northY;
+                    float dhW = surfaceY - westY;
+                    float slope = Math.max(-5.0f, Math.min(5.0f, dhN * 0.65f + dhW * 0.35f));
+                    float shade = 1.0f + slope * 0.055f;
+
+                    // Crisp cliff contour darkening for steep height drops
+                    if (Math.abs(dhN) >= 3.0f || Math.abs(dhW) >= 3.0f) {
+                        shade *= 0.84f;
+                    }
+
+                    // Gentle checkerboard-free micro-depth modulation on elevation
+                    shade *= (0.94f + Math.max(-0.08f, Math.min(0.10f, (surfaceY - 64) * 0.0018f)));
+
+                    int ri = clampByte(Math.round(r * exposure * shade));
+                    int gi = clampByte(Math.round(g * exposure * shade));
+                    int bi = clampByte(Math.round(b * exposure * shade));
+                    argb = 0xFF000000 | (ri << 16) | (gi << 8) | bi;
                 }
 
-                int idx = lz * 16 + lx;
-                short sy = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, surfaceY));
-                if (ec.argb[idx] != argb || ec.heights[idx] != sy) {
+                if (ec.argb[idx] != argb || prevHeights[idx] != ec.heights[idx]) {
                     ec.argb[idx] = argb;
-                    ec.heights[idx] = sy;
                     chunkChanged = true;
                 }
             }
@@ -295,6 +350,10 @@ public final class FPixelWorldMapManager {
             ec.dirty = true;
         }
         return chunkChanged;
+    }
+
+    private static int clampByte(int v) {
+        return Math.max(0, Math.min(255, v));
     }
 
     private static int findSurfaceY(

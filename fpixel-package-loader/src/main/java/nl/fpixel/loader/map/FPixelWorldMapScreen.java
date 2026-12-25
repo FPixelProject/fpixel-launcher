@@ -42,9 +42,9 @@ public class FPixelWorldMapScreen extends Screen {
 
     private static final int COL_BG = 0xEE12141A;
     private static final int COL_PANEL = 0xF2181A20;
-    private static final int COL_SIDEBAR = 0xF514161C;
-    private static final int COL_MAP_FOG = 0xFF0B0E14;
-    private static final int COL_GRID = 0xFF151C28;
+    private static final int COL_SIDEBAR = 0xFA12151C;
+    private static final int COL_MAP_FOG = 0xFF0A0D13;
+    private static final int COL_GRID = 0xFF111722;
     private static final int COL_BORDER = 0xFF393E4A;
     private static final int COL_ICE = 0xFF57C7FF;
     private static final int COL_TEXT = 0xFFFFFFFF;
@@ -360,8 +360,9 @@ public class FPixelWorldMapScreen extends Screen {
         // Floating Zoom Controls (+ / -) in bottom-right corner of the map
         renderFloatingZoomButtons(gui, font, effMouseX, effMouseY);
 
-        // Floating Left Waypoints Drawer with soft drop shadow
+        // Floating Left Waypoints Drawer with darkened map backdrop & soft drop shadow
         if (sidebarOpen) {
+            gui.fill(mapX, mapY, mapX + mapW, mapY + mapH, 0x7805070C);
             renderSidebarDrawer(gui, font, mc, effMouseX, effMouseY);
         }
 
@@ -573,8 +574,8 @@ public class FPixelWorldMapScreen extends Screen {
     }
 
     private void renderWaypointModalOverlay(GuiGraphicsExtractor gui, Font font, int mouseX, int mouseY) {
-        // Dimmed backdrop covering entire screen
-        gui.fill(0, 0, this.width, this.height, 0x9906080D);
+        // Dimmed backdrop covering entire screen (extra rich so modal pops clearly)
+        gui.fill(0, 0, this.width, this.height, 0xB805070C);
 
         // Soft multi-layer drop shadow around centered modal
         gui.fill(modalX - 6, modalY - 4, modalX + MODAL_W + 6, modalY + MODAL_H + 10, 0x22000000);
@@ -626,20 +627,20 @@ public class FPixelWorldMapScreen extends Screen {
         gui.fill(mapX, mapY, mapX + mapW, mapY + mapH, COL_MAP_FOG);
 
         int ppb = pxPerBlock();
-        int blocksW = Math.max(16, (mapW + ppb - 1) / ppb);
-        int blocksH = Math.max(16, (mapH + ppb - 1) / ppb);
+        int texW = Math.max(16, mapW);
+        int texH = Math.max(16, mapH);
         int rev = FPixelWorldMapManager.getRevision();
 
         boolean needsUpload = mapTexture == null
-            || texBlocksW != blocksW
-            || texBlocksH != blocksH
+            || texBlocksW != texW
+            || texBlocksH != texH
             || lastUploadedRev != rev
             || lastUploadedZoom != ppb
             || Math.abs(lastUploadedCenterX - viewCenterX) > 0.01
             || Math.abs(lastUploadedCenterZ - viewCenterZ) > 0.01;
 
         if (needsUpload) {
-            rebuildMapTexture(blocksW, blocksH, ppb, rev);
+            rebuildMapTexture(texW, texH, ppb, rev);
         }
 
         gui.enableScissor(mapX, mapY, mapX + mapW, mapY + mapH);
@@ -651,14 +652,16 @@ public class FPixelWorldMapScreen extends Screen {
                 mapY,
                 0.0f,
                 0.0f,
-                blocksW * ppb,
-                blocksH * ppb,
-                blocksW,
-                blocksH,
-                blocksW,
-                blocksH
+                texW,
+                texH,
+                texW,
+                texH,
+                texW,
+                texH
             );
         }
+        // Subtle dark-mode tint so waypoints & labels stay crisp over bright biomes
+        gui.fill(mapX, mapY, mapX + mapW, mapY + mapH, 0x1E05070C);
 
         // Subtle outline around the current chunk the player is standing in
         if (mc.player != null) {
@@ -723,41 +726,46 @@ public class FPixelWorldMapScreen extends Screen {
         gui.disableScissor();
     }
 
-    private void rebuildMapTexture(int blocksW, int blocksH, int ppb, int rev) {
-        if (mapTexture == null || texBlocksW != blocksW || texBlocksH != blocksH) {
+    private void rebuildMapTexture(int texW, int texH, int ppb, int rev) {
+        if (mapTexture == null || texBlocksW != texW || texBlocksH != texH) {
             if (mapTexture != null) {
                 mapTexture.close();
             }
-            NativeImage img = new NativeImage(blocksW, blocksH, false);
+            NativeImage img = new NativeImage(texW, texH, false);
             mapTexture = new DynamicTexture(() -> MAP_TEX_ID.toString(), img);
             Minecraft.getInstance().getTextureManager().register(MAP_TEX_ID, mapTexture);
-            texBlocksW = blocksW;
-            texBlocksH = blocksH;
+            texBlocksW = texW;
+            texBlocksH = texH;
         }
         NativeImage pixels = mapTexture.getPixels();
         if (pixels == null) {
             return;
         }
-        int startWorldX = (int) Math.floor(viewCenterX - (mapW / 2.0) / ppb);
-        int startWorldZ = (int) Math.floor(viewCenterZ - (mapH / 2.0) / ppb);
+        double originWorldX = viewCenterX - (mapW / 2.0) / ppb;
+        double originWorldZ = viewCenterZ - (mapH / 2.0) / ppb;
 
-        for (int pz = 0; pz < blocksH; pz++) {
-            int wz = startWorldZ + pz;
+        for (int py = 0; py < texH; py++) {
+            double wzF = originWorldZ + (py + 0.5) / ppb;
+            int wz = (int) Math.floor(wzF);
             int cz = Math.floorDiv(wz, 16);
             int lz = Math.floorMod(wz, 16);
-            for (int px = 0; px < blocksW; px++) {
-                int wx = startWorldX + px;
+            for (int px = 0; px < texW; px++) {
+                double wxF = originWorldX + (px + 0.5) / ppb;
+                int wx = (int) Math.floor(wxF);
                 int cx = Math.floorDiv(wx, 16);
                 int lx = Math.floorMod(wx, 16);
-                FPixelWorldMapManager.ExploredChunk ec = FPixelWorldMapManager.getExploredChunk(cx, cz);
+
+                int centerCol = sampleExploredPixel(wx, wz);
                 int argb;
-                if (ec != null) {
-                    argb = ec.argb[lz * 16 + lx];
-                    if (argb == 0) argb = COL_MAP_FOG;
-                } else {
+                if (centerCol == 0) {
                     argb = (lx == 0 || lz == 0) ? COL_GRID : COL_MAP_FOG;
+                } else if (ppb >= 2) {
+                    // Xaero-style smooth bilinear filtering across explored neighboring blocks
+                    argb = sampleBilinear(wxF - 0.5, wzF - 0.5, centerCol);
+                } else {
+                    argb = centerCol;
                 }
-                pixels.setPixel(px, pz, argb);
+                pixels.setPixel(px, py, argb);
             }
         }
         mapTexture.upload();
@@ -765,6 +773,47 @@ public class FPixelWorldMapScreen extends Screen {
         lastUploadedCenterX = viewCenterX;
         lastUploadedCenterZ = viewCenterZ;
         lastUploadedZoom = ppb;
+    }
+
+    private static int sampleExploredPixel(int wx, int wz) {
+        int cx = Math.floorDiv(wx, 16);
+        int cz = Math.floorDiv(wz, 16);
+        FPixelWorldMapManager.ExploredChunk ec = FPixelWorldMapManager.getExploredChunk(cx, cz);
+        if (ec == null) {
+            return 0;
+        }
+        int lx = Math.floorMod(wx, 16);
+        int lz = Math.floorMod(wz, 16);
+        return ec.argb[lz * 16 + lx];
+    }
+
+    private static int sampleBilinear(double fx, double fz, int fallback) {
+        int x0 = (int) Math.floor(fx);
+        int z0 = (int) Math.floor(fz);
+        float tx = (float) (fx - x0);
+        float tz = (float) (fz - z0);
+
+        int c00 = sampleExploredPixel(x0, z0);
+        int c10 = sampleExploredPixel(x0 + 1, z0);
+        int c01 = sampleExploredPixel(x0, z0 + 1);
+        int c11 = sampleExploredPixel(x0 + 1, z0 + 1);
+
+        // Keep sharp edges along unexplored boundaries
+        if (c00 == 0) c00 = fallback;
+        if (c10 == 0) c10 = fallback;
+        if (c01 == 0) c01 = fallback;
+        if (c11 == 0) c11 = fallback;
+
+        int r = lerpChannel((c00 >>> 16) & 0xFF, (c10 >>> 16) & 0xFF, (c01 >>> 16) & 0xFF, (c11 >>> 16) & 0xFF, tx, tz);
+        int g = lerpChannel((c00 >>> 8) & 0xFF, (c10 >>> 8) & 0xFF, (c01 >>> 8) & 0xFF, (c11 >>> 8) & 0xFF, tx, tz);
+        int b = lerpChannel(c00 & 0xFF, c10 & 0xFF, c01 & 0xFF, c11 & 0xFF, tx, tz);
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+
+    private static int lerpChannel(int v00, int v10, int v01, int v11, float tx, float tz) {
+        float top = v00 + (v10 - v00) * tx;
+        float bot = v01 + (v11 - v01) * tx;
+        return Math.max(0, Math.min(255, Math.round(top + (bot - top) * tz)));
     }
 
     private void drawMiniButton(
