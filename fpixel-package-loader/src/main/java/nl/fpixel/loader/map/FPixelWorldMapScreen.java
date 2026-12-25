@@ -357,6 +357,9 @@ public class FPixelWorldMapScreen extends Screen {
         // Full-width Map Canvas
         renderMapCanvas(gui, font, mc, effMouseX, effMouseY);
 
+        // Floating Zoom Controls (+ / -) in bottom-right corner of the map
+        renderFloatingZoomButtons(gui, font, effMouseX, effMouseY);
+
         // Floating Left Waypoints Drawer with soft drop shadow
         if (sidebarOpen) {
             renderSidebarDrawer(gui, font, mc, effMouseX, effMouseY);
@@ -399,17 +402,7 @@ public class FPixelWorldMapScreen extends Screen {
         int closeX = panelX + panelW - 24;
         drawMiniButton(gui, font, baseClickRects, closeX, btnY, 18, 18, "×", COL_RED, mouseX, mouseY, this::onClose);
 
-        int plusX = closeX - 22;
-        drawMiniButton(gui, font, baseClickRects, plusX, btnY, 18, 18, "+", COL_TEXT, mouseX, mouseY, () -> {
-            if (zoomIndex < ZOOM_LEVELS.length - 1) zoomIndex++;
-        });
-
-        int minusX = plusX - 22;
-        drawMiniButton(gui, font, baseClickRects, minusX, btnY, 18, 18, "-", COL_TEXT, mouseX, mouseY, () -> {
-            if (zoomIndex > 0) zoomIndex--;
-        });
-
-        int centerX = minusX - 50;
+        int centerX = closeX - 50;
         drawMiniButton(gui, font, baseClickRects, centerX, btnY, 46, 18, "Center", COL_ICE, mouseX, mouseY, () -> {
             if (mc.player != null) {
                 viewCenterX = mc.player.getX();
@@ -449,6 +442,20 @@ public class FPixelWorldMapScreen extends Screen {
         String clamped = clampText(font, readout, maxReadW);
         int textX = readX + Math.max(0, (maxReadW - font.width(clamped)) / 2);
         gui.text(font, clamped, textX, panelY + 10, readoutColor, false);
+    }
+
+    private void renderFloatingZoomButtons(GuiGraphicsExtractor gui, Font font, int mouseX, int mouseY) {
+        int bx = mapX + mapW - 26;
+        int plusY = mapY + mapH - 48;
+        int minusY = mapY + mapH - 26;
+        // Soft drop shadow behind floating zoom controls
+        gui.fill(bx - 1, plusY + 1, bx + 22, minusY + 22, 0x55000000);
+        drawMiniButton(gui, font, baseClickRects, bx, plusY, 20, 20, "+", COL_TEXT, mouseX, mouseY, () -> {
+            if (zoomIndex < ZOOM_LEVELS.length - 1) zoomIndex++;
+        });
+        drawMiniButton(gui, font, baseClickRects, bx, minusY, 20, 20, "-", COL_TEXT, mouseX, mouseY, () -> {
+            if (zoomIndex > 0) zoomIndex--;
+        });
     }
 
     private void renderSidebarDrawer(GuiGraphicsExtractor gui, Font font, Minecraft mc, int mouseX, int mouseY) {
@@ -844,6 +851,11 @@ public class FPixelWorldMapScreen extends Screen {
 
         // Right-click on the map opens the standalone New Waypoint modal at those coordinates
         if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
+            for (int i = baseClickRects.size() - 1; i >= 0; i--) {
+                if (baseClickRects.get(i).contains(mx, my)) {
+                    return true;
+                }
+            }
             boolean insideDrawer = sidebarOpen && mx >= sideX && mx < sideX + sideW && my >= sideY && my < sideY + sideH;
             if (!insideDrawer && mx >= mapX && mx < mapX + mapW && my >= mapY && my < mapY + mapH) {
                 int wx = screenToWorldX(mx);

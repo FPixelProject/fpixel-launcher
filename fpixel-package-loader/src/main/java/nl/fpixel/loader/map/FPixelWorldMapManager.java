@@ -99,7 +99,7 @@ public final class FPixelWorldMapManager {
         ensureStorageMatches(mc);
 
         if (tickCounter % EXPLORE_INTERVAL_TICKS == 0) {
-            exploreAroundPlayer(mc);
+            exploreAroundPlayer(mc, 12);
         }
         if (tickCounter % SAVE_INTERVAL_TICKS == 0) {
             flushDirtyChunks();
@@ -111,7 +111,7 @@ public final class FPixelWorldMapManager {
             return;
         }
         ensureStorageMatches(mc);
-        exploreAroundPlayer(mc);
+        exploreAroundPlayer(mc, 48);
         mc.gui.setScreen(new FPixelWorldMapScreen());
     }
 
@@ -161,7 +161,7 @@ public final class FPixelWorldMapManager {
         revision++;
     }
 
-    private static void exploreAroundPlayer(Minecraft mc) {
+    private static void exploreAroundPlayer(Minecraft mc, int maxNewChunksPerScan) {
         ClientLevel level = mc.level;
         if (level == null || mc.player == null) {
             return;
@@ -174,71 +174,127 @@ public final class FPixelWorldMapManager {
         boolean anyChanged = false;
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
-        // Explore ONLY the chunk the player has entered
-        int cz = playerChunkZ;
-        int cx = playerChunkX;
-        {
-            {
+        // Always refresh the immediate 3x3 chunk area around the player so edits show live
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int cx = playerChunkX + dx;
+                int cz = playerChunkZ + dz;
                 LevelChunk chunk = level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
-                if (chunk == null) {
-                    return;
-                }
-                long key = chunkKey(cx, cz);
-                ExploredChunk ec = explored.computeIfAbsent(key, k -> new ExploredChunk(0, 0));
-                if (ec.chunkX != cx || ec.chunkZ != cz) {
-                    ec = new ExploredChunk(cx, cz);
-                    explored.put(key, ec);
-                }
-
-                boolean chunkChanged = false;
-                int baseX = cx * 16;
-                int baseZ = cz * 16;
-
-                for (int lz = 0; lz < 16; lz++) {
-                    for (int lx = 0; lx < 16; lx++) {
-                        int wx = baseX + lx;
-                        int wz = baseZ + lz;
-                        int surfaceY = findSurfaceY(level, wx, wz, playerY, isNether, pos);
-                        pos.set(wx, surfaceY, wz);
-                        BlockState state = level.getBlockState(pos);
-                        MapColor mapColor = state.getMapColor(level, pos);
-
-                        int argb;
-                        if (mapColor == null || mapColor.col == 0) {
-                            argb = 0xFF131822;
-                        } else {
-                            MapColor.Brightness brightness = MapColor.Brightness.NORMAL;
-                            int northY = (lz > 0) ? ec.heights[(lz - 1) * 16 + lx] : surfaceY;
-                            if (state.is(Blocks.WATER)) {
-                                int depth = computeWaterDepth(level, wx, surfaceY, wz, pos);
-                                brightness = depth > 6 ? MapColor.Brightness.LOWEST
-                                    : (depth > 3 ? MapColor.Brightness.LOW : MapColor.Brightness.NORMAL);
-                            } else if (surfaceY > northY) {
-                                brightness = MapColor.Brightness.HIGH;
-                            } else if (surfaceY < northY) {
-                                brightness = MapColor.Brightness.LOW;
-                            }
-                            argb = mapColor.calculateARGBColor(brightness) | 0xFF000000;
-                        }
-
-                        int idx = lz * 16 + lx;
-                        short sy = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, surfaceY));
-                        if (ec.argb[idx] != argb || ec.heights[idx] != sy) {
-                            ec.argb[idx] = argb;
-                            ec.heights[idx] = sy;
-                            chunkChanged = true;
-                        }
-                    }
-                }
-                if (chunkChanged) {
-                    ec.dirty = true;
+                if (chunk != null && sampleChunk(level, chunk, cx, cz, playerY, isNether, pos)) {
                     anyChanged = true;
                 }
             }
         }
+
+        // Also map newly loaded chunks radiating outward around the player (budgeted per tick)
+        int renderDist = mc.options != null ? mc.options.getEffectiveRenderDistance() : 8;
+        int radius = Math.min(12, Math.max(4, renderDist));
+        int sampledNew = 0;
+        for (int r = 2; r <= radius && sampledNew < maxNewChunksPerScan; r++) {
+            for (int dx = -r; dx <= r && sampledNew < maxNewChunksPerScan; dx++) {
+                int[] dzList = (dx == -r || dx == r) ? null : new int[] { -r, r };
+                if (dzList == null) {
+                    for (int dz = -r; dz <= r && sampledNew < maxNewChunksPerScan; dz++) {
+                        int cx = playerChunkX + dx;
+                        int cz = playerChunkZ + dz;
+                        if (explored.containsKey(chunkKey(cx, cz))) {
+                            continue;
+                        }
+                        LevelChunk chunk = level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
+                        if (chunk != null) {
+                            if (sampleChunk(level, chunk, cx, cz, playerY, isNether, pos)) {
+                                anyChanged = true;
+                            }
+                            sampledNew++;
+                        }
+                    }
+                } else {
+                    for (int dz : dzList) {
+                        if (sampledNew >= maxNewChunksPerScan) {
+                            break;
+                        }
+                        int cx = playerChunkX + dx;
+                        int cz = playerChunkZ + dz;
+                        if (explored.containsKey(chunkKey(cx, cz))) {
+                            continue;
+                        }
+                        LevelChunk chunk = level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
+                        if (chunk != null) {
+                            if (sampleChunk(level, chunk, cx, cz, playerY, isNether, pos)) {
+                                anyChanged = true;
+                            }
+                            sampledNew++;
+                        }
+                    }
+                }
+            }
+        }
+
         if (anyChanged) {
             revision++;
         }
+    }
+
+    private static boolean sampleChunk(
+        ClientLevel level,
+        LevelChunk chunk,
+        int cx,
+        int cz,
+        int playerY,
+        boolean isNether,
+        BlockPos.MutableBlockPos pos
+    ) {
+        long key = chunkKey(cx, cz);
+        ExploredChunk ec = explored.computeIfAbsent(key, k -> new ExploredChunk(cx, cz));
+        if (ec.chunkX != cx || ec.chunkZ != cz) {
+            ec = new ExploredChunk(cx, cz);
+            explored.put(key, ec);
+        }
+
+        boolean chunkChanged = false;
+        int baseX = cx * 16;
+        int baseZ = cz * 16;
+
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int wx = baseX + lx;
+                int wz = baseZ + lz;
+                int surfaceY = findSurfaceY(level, wx, wz, playerY, isNether, pos);
+                pos.set(wx, surfaceY, wz);
+                BlockState state = level.getBlockState(pos);
+                MapColor mapColor = state.getMapColor(level, pos);
+
+                int argb;
+                if (mapColor == null || mapColor.col == 0) {
+                    argb = 0xFF131822;
+                } else {
+                    MapColor.Brightness brightness = MapColor.Brightness.NORMAL;
+                    int northY = (lz > 0) ? ec.heights[(lz - 1) * 16 + lx] : surfaceY;
+                    if (state.is(Blocks.WATER)) {
+                        int depth = computeWaterDepth(level, wx, surfaceY, wz, pos);
+                        brightness = depth > 6 ? MapColor.Brightness.LOWEST
+                            : (depth > 3 ? MapColor.Brightness.LOW : MapColor.Brightness.NORMAL);
+                    } else if (surfaceY > northY) {
+                        brightness = MapColor.Brightness.HIGH;
+                    } else if (surfaceY < northY) {
+                        brightness = MapColor.Brightness.LOW;
+                    }
+                    argb = mapColor.calculateARGBColor(brightness) | 0xFF000000;
+                }
+
+                int idx = lz * 16 + lx;
+                short sy = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, surfaceY));
+                if (ec.argb[idx] != argb || ec.heights[idx] != sy) {
+                    ec.argb[idx] = argb;
+                    ec.heights[idx] = sy;
+                    chunkChanged = true;
+                }
+            }
+        }
+        if (chunkChanged) {
+            ec.dirty = true;
+        }
+        return chunkChanged;
     }
 
     private static int findSurfaceY(
