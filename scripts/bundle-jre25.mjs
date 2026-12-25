@@ -182,13 +182,26 @@ async function main() {
 
     if (spec.ext === "zip") {
       if (process.platform === "win32") {
-        const arc = archivePath.replace(/'/g, "''");
-        const dst = extractDir.replace(/'/g, "''");
-        execFileSync(
-          "powershell",
-          ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${arc}' -DestinationPath '${dst}' -Force`],
-          { stdio: "inherit" },
-        );
+        let extracted = false;
+        try {
+          execFileSync("tar", ["-xf", archivePath, "-C", extractDir], { stdio: "inherit" });
+          extracted = Boolean(findJreHome(extractDir, javaExe));
+        } catch {
+          extracted = false;
+        }
+        if (!extracted) {
+          const arc = archivePath.replace(/'/g, "''");
+          const dst = extractDir.replace(/'/g, "''");
+          execFileSync(
+            "powershell",
+            [
+              "-NoProfile",
+              "-Command",
+              `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${arc}', '${dst}')`,
+            ],
+            { stdio: "inherit" },
+          );
+        }
       } else {
         execFileSync("unzip", ["-q", archivePath, "-d", extractDir], { stdio: "inherit" });
       }
