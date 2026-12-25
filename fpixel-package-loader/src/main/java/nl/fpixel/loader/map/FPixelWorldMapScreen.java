@@ -421,19 +421,16 @@ public class FPixelWorldMapScreen extends Screen {
             int hx = screenToWorldX(mouseX);
             int hz = screenToWorldZ(mouseY);
             Integer hy = FPixelWorldMapManager.getSurfaceY(hx, hz);
-            int hcx = Math.floorDiv(hx, 16);
-            int hcz = Math.floorDiv(hz, 16);
             readout = hy != null
-                ? String.format("X %d  Y %d  Z %d  (Chunk %d, %d)", hx, hy, hz, hcx, hcz)
-                : String.format("X %d  Z %d  (Unexplored · Chunk %d, %d)", hx, hz, hcx, hcz);
+                ? String.format("X %d  Y %d  Z %d", hx, hy, hz)
+                : String.format("X %d  Z %d", hx, hz);
             readoutColor = COL_ICE;
         } else if (mc.player != null) {
             readout = String.format(
-                "World Map · You: %d, %d, %d  (%d chunks)",
+                "X %d  Y %d  Z %d",
                 (int) Math.floor(mc.player.getX()),
                 (int) Math.floor(mc.player.getY()),
-                (int) Math.floor(mc.player.getZ()),
-                FPixelWorldMapManager.getExploredChunkCount()
+                (int) Math.floor(mc.player.getZ())
             );
             readoutColor = COL_TEXT;
         } else {
