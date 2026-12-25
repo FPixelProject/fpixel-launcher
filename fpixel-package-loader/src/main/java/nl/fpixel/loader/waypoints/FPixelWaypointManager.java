@@ -343,6 +343,54 @@ public final class FPixelWaypointManager {
         return COLOR_PALETTE[0];
     }
 
+    public static int parseHexColor(String raw, int fallback) {
+        if (raw == null) {
+            return fallback;
+        }
+        String clean = raw.trim();
+        if (clean.startsWith("#")) {
+            clean = clean.substring(1);
+        } else if (clean.startsWith("0x") || clean.startsWith("0X")) {
+            clean = clean.substring(2);
+        }
+        if (clean.length() != 6 && clean.length() != 8) {
+            return fallback;
+        }
+        try {
+            long parsed = Long.parseLong(clean, 16);
+            return 0xFF000000 | (int) (parsed & 0xFFFFFFL);
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    public static String toHexColor(int argb) {
+        return String.format(Locale.ROOT, "#%06X", argb & 0xFFFFFF);
+    }
+
+    public static String waypointInitials(String rawName) {
+        if (rawName == null) {
+            return "W";
+        }
+        String trimmed = rawName.trim();
+        if (trimmed.isEmpty()) {
+            return "W";
+        }
+        String[] words = trimmed.split("\\s+");
+        if (words.length >= 2 && !words[0].isEmpty() && !words[1].isEmpty()) {
+            return (Character.toString(words[0].charAt(0)) + words[1].charAt(0)).toUpperCase(Locale.ROOT);
+        }
+        return Character.toString(words[0].charAt(0)).toUpperCase(Locale.ROOT);
+    }
+
+    public static int contrastingTextColor(int bgArgb) {
+        int r = (bgArgb >>> 16) & 0xFF;
+        int g = (bgArgb >>> 8) & 0xFF;
+        int b = bgArgb & 0xFF;
+        double luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+        return luminance > 145.0 ? 0xFF0A0D12 : 0xFFFFFFFF;
+    }
+
     public static String shortDimensionLabel(String dim) {
         if (dim == null) return "Overworld";
         String lower = dim.toLowerCase(Locale.ROOT);

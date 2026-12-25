@@ -36,7 +36,7 @@ public class FPixelWorldMapScreen extends Screen {
     private static final int BOT_BAR_H = 18;
     private static final int MARGIN = 14;
     private static final int MODAL_W = 228;
-    private static final int MODAL_H = 128;
+    private static final int MODAL_H = 132;
     private static final int ROW_H = 38;
     private static final int SHARED_ROW_H = 32;
 
@@ -75,6 +75,7 @@ public class FPixelWorldMapScreen extends Screen {
     private EditBox xBox;
     private EditBox yBox;
     private EditBox zBox;
+    private EditBox hexBox;
 
     // Reusable map texture buffer
     private DynamicTexture mapTexture;
@@ -159,10 +160,15 @@ public class FPixelWorldMapScreen extends Screen {
         yBox.setMaxLength(6);
         zBox.setMaxLength(8);
 
+        hexBox = new EditBox(font, 0, 0, 74, 16, Component.literal("Hex"));
+        hexBox.setMaxLength(9);
+        hexBox.setHint(Component.literal("#57C7FF"));
+
         addRenderableWidget(nameBox);
         addRenderableWidget(xBox);
         addRenderableWidget(yBox);
         addRenderableWidget(zBox);
+        addRenderableWidget(hexBox);
     }
 
     private void updateFormWidgetPositions() {
@@ -189,6 +195,12 @@ public class FPixelWorldMapScreen extends Screen {
         zBox.setX(fx + (cw + 4) * 2);
         zBox.setY(cy);
         zBox.setWidth(fw - (cw + 4) * 2);
+
+        if (hexBox != null) {
+            hexBox.setX(fx + 22);
+            hexBox.setY(modalY + 84);
+            hexBox.setWidth(fw - 22);
+        }
     }
 
     private void updateFormWidgetVisibility() {
@@ -201,6 +213,10 @@ public class FPixelWorldMapScreen extends Screen {
             yBox.active = formOpen;
             zBox.visible = formOpen;
             zBox.active = formOpen;
+            if (hexBox != null) {
+                hexBox.visible = formOpen;
+                hexBox.active = formOpen;
+            }
         }
     }
 
@@ -218,6 +234,9 @@ public class FPixelWorldMapScreen extends Screen {
         xBox.setValue(Integer.toString(x));
         yBox.setValue(Integer.toString(y));
         zBox.setValue(Integer.toString(z));
+        if (hexBox != null) {
+            hexBox.setValue(FPixelWaypointManager.toHexColor(formColor));
+        }
         updateFormWidgetVisibility();
         setFocused(nameBox);
         nameBox.setFocused(true);
@@ -234,6 +253,9 @@ public class FPixelWorldMapScreen extends Screen {
         xBox.setValue(Integer.toString(wp.x()));
         yBox.setValue(Integer.toString(wp.y()));
         zBox.setValue(Integer.toString(wp.z()));
+        if (hexBox != null) {
+            hexBox.setValue(FPixelWaypointManager.toHexColor(formColor));
+        }
         updateFormWidgetVisibility();
         setFocused(nameBox);
         nameBox.setFocused(true);
@@ -247,6 +269,9 @@ public class FPixelWorldMapScreen extends Screen {
             xBox.setFocused(false);
             yBox.setFocused(false);
             zBox.setFocused(false);
+            if (hexBox != null) {
+                hexBox.setFocused(false);
+            }
         }
         setFocused(null);
         updateFormWidgetVisibility();
@@ -261,6 +286,9 @@ public class FPixelWorldMapScreen extends Screen {
         int x = parseIntOr(xBox.getValue(), (int) Math.floor(viewCenterX));
         int y = parseIntOr(yBox.getValue(), mc.player != null ? (int) Math.floor(mc.player.getY()) : 64);
         int z = parseIntOr(zBox.getValue(), (int) Math.floor(viewCenterZ));
+        if (hexBox != null) {
+            formColor = FPixelWaypointManager.parseHexColor(hexBox.getValue(), formColor);
+        }
 
         if (editingWaypointId != null) {
             FPixelWaypointManager.updateWaypoint(mc, editingWaypointId, name, x, y, z, formColor);
@@ -506,8 +534,13 @@ public class FPixelWorldMapScreen extends Screen {
                         }));
                     }
 
-                    String label = clampText(font, wp.name(), bw - 14);
-                    gui.text(font, label, bx + 8, curY + 4, sameDim ? COL_TEXT : COL_MUTED, false);
+                    String label = clampText(font, wp.name(), bw - 30);
+                    String initials = FPixelWaypointManager.waypointInitials(wp.name());
+                    int initialsCol = FPixelWaypointManager.contrastingTextColor(wp.color());
+                    int badgeW = Math.max(16, font.width(initials) + 4);
+                    gui.fill(bx + 7, curY + 2, bx + 7 + badgeW, curY + 14, wp.color());
+                    gui.text(font, initials, bx + 7 + (badgeW - font.width(initials)) / 2, curY + 4, initialsCol, false);
+                    gui.text(font, label, bx + 10 + badgeW, curY + 4, sameDim ? COL_TEXT : COL_MUTED, false);
 
                     String meta = wp.x() + ", " + wp.y() + ", " + wp.z();
                     if (sameDim && mc.player != null) {
@@ -560,16 +593,23 @@ public class FPixelWorldMapScreen extends Screen {
         gui.text(font, "Y", fx + cw + 4, modalY + 52, COL_MUTED, false);
         gui.text(font, "Z", fx + (cw + 4) * 2, modalY + 52, COL_MUTED, false);
 
-        // Color swatch cycle button
-        int colorY = modalY + 83;
-        gui.fill(fx, colorY + 1, fx + 15, colorY + 16, formColor);
-        FPixelContainerScreen.drawOutline(gui, fx, colorY + 1, 15, 15, COL_BORDER);
-        drawMiniButton(gui, font, modalClickRects, fx + 19, colorY, fw - 19, 17,
-            "Color: " + FPixelWaypointManager.nextColorLabel(formColor), formColor, mouseX, mouseY,
-            () -> formColor = FPixelWaypointManager.cycleColor(formColor));
+        // Live hex color preview swatch (click to cycle preset) + hex EditBox
+        if (hexBox != null) {
+            formColor = FPixelWaypointManager.parseHexColor(hexBox.getValue(), formColor);
+        }
+        int colorY = modalY + 84;
+        boolean swatchHovered = mouseX >= fx && mouseX < fx + 18 && mouseY >= colorY && mouseY < colorY + 16;
+        gui.fill(fx, colorY, fx + 18, colorY + 16, formColor);
+        FPixelContainerScreen.drawOutline(gui, fx, colorY, 18, 16, swatchHovered ? COL_TEXT : COL_BORDER);
+        modalClickRects.add(new ClickRect(fx, colorY, 18, 16, () -> {
+            formColor = FPixelWaypointManager.cycleColor(formColor);
+            if (hexBox != null) {
+                hexBox.setValue(FPixelWaypointManager.toHexColor(formColor));
+            }
+        }));
 
         // Save / Cancel buttons
-        int btnY = modalY + 105;
+        int btnY = modalY + 108;
         int half = (fw - 6) / 2;
         drawMiniButton(gui, font, modalClickRects, fx, btnY, half, 17, "Save", COL_GREEN, mouseX, mouseY, this::saveForm);
         drawMiniButton(gui, font, modalClickRects, fx + half + 6, btnY, fw - half - 6, 17, "Cancel", COL_MUTED, mouseX, mouseY, this::closeForm);
@@ -635,12 +675,22 @@ public class FPixelWorldMapScreen extends Screen {
             if (sx < mapX - 40 || sx > mapX + mapW + 40 || sz < mapY - 20 || sz > mapY + mapH + 20) {
                 continue;
             }
-            gui.fill(sx - 4, sz - 4, sx + 4, sz + 4, 0xFF0A0D12);
-            gui.fill(sx - 3, sz - 3, sx + 3, sz + 3, wp.color());
+            // Colored initials badge centered at waypoint position
+            String initials = FPixelWaypointManager.waypointInitials(wp.name());
+            int initialsCol = FPixelWaypointManager.contrastingTextColor(wp.color());
+            int badgeW = Math.max(14, font.width(initials) + 6);
+            int badgeH = 14;
+            int bx1 = sx - badgeW / 2;
+            int by1 = sz - badgeH / 2;
+            gui.fill(bx1 - 1, by1 - 1, bx1 + badgeW + 1, by1 + badgeH + 1, 0xFF0A0D12);
+            gui.fill(bx1, by1, bx1 + badgeW, by1 + badgeH, wp.color());
+            gui.text(font, initials, bx1 + (badgeW - font.width(initials)) / 2, by1 + 3, initialsCol, false);
+
+            // Full name pill above the initials badge
             String name = wp.name();
             int nw = font.width(name);
             int px = sx - nw / 2;
-            int py = sz - 15;
+            int py = by1 - 11;
             gui.fill(px - 2, py - 1, px + nw + 2, py + 9, 0xCC0B0E14);
             gui.text(font, name, px, py, wp.color(), false);
         }
@@ -854,6 +904,7 @@ public class FPixelWorldMapScreen extends Screen {
                 || (xBox != null && xBox.isFocused())
                 || (yBox != null && yBox.isFocused())
                 || (zBox != null && zBox.isFocused())
+                || (hexBox != null && hexBox.isFocused())
         );
     }
 
