@@ -30,6 +30,7 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
     private static final String TARGET_LOADING_OVERLAY = "net/minecraft/client/gui/screens/LoadingOverlay";
     private static final String TARGET_MINECRAFT = "net/minecraft/client/Minecraft";
     private static final String TARGET_CHAT_COMPONENT = "net/minecraft/client/gui/components/ChatComponent";
+    private static final String TARGET_CLIENT_PACKET_LISTENER = "net/minecraft/client/multiplayer/ClientPacketListener";
     private static final String HOOKS_OWNER = "nl/fpixel/loader/FPixelClientHooks";
 
     @Override
@@ -66,6 +67,9 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
         }
         if (TARGET_CHAT_COMPONENT.equals(className)) {
             return transformChatComponent(classfileBuffer);
+        }
+        if (TARGET_CLIENT_PACKET_LISTENER.equals(className)) {
+            return transformClientPacketListener(classfileBuffer);
         }
         return null;
     }
@@ -415,6 +419,41 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
                                 "(Lnet/minecraft/network/chat/Component;)V",
                                 false
                             );
+                        }
+                    };
+                }
+                return mv;
+            }
+        };
+        reader.accept(visitor, 0);
+        return writer.toByteArray();
+    }
+
+    static byte[] transformClientPacketListener(byte[] bytecode) {
+        ClassReader reader = new ClassReader(bytecode);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ("sendCommand".equals(name) && "(Ljava/lang/String;)V".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            org.objectweb.asm.Label continueVanilla = new org.objectweb.asm.Label();
+                            super.visitVarInsn(Opcodes.ALOAD, 1);
+                            super.visitMethodInsn(
+                                Opcodes.INVOKESTATIC,
+                                HOOKS_OWNER,
+                                "tryHandleClientCommand",
+                                "(Ljava/lang/String;)Z",
+                                false
+                            );
+                            super.visitJumpInsn(Opcodes.IFEQ, continueVanilla);
+                            super.visitInsn(Opcodes.RETURN);
+                            super.visitLabel(continueVanilla);
+                            super.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
                         }
                     };
                 }

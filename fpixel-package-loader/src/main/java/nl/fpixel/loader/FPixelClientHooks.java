@@ -305,6 +305,15 @@ public final class FPixelClientHooks {
         }
     }
 
+    public static boolean tryHandleClientCommand(String command) {
+        try {
+            return nl.fpixel.loader.waypoints.FPixelWaypointManager.tryHandleClientCommand(command);
+        } catch (Throwable t) {
+            System.err.println("[FPixelWaypoints] command hook error: " + t.getMessage());
+            return false;
+        }
+    }
+
     /**
      * Opens the Recipe Book by default the first time each RecipeBook screen type
      * opens (when the window is wide enough), while respecting manual toggles afterward.

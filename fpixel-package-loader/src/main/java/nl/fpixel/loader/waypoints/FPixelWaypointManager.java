@@ -14,7 +14,9 @@ import java.util.regex.Pattern;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import nl.fpixel.loader.FPixelClientRuntime;
 
 /**
@@ -210,6 +212,7 @@ public final class FPixelWaypointManager {
         String dim = m.group(5).trim().toLowerCase(Locale.ROOT);
         String sender = extractSender(plain, m.start());
 
+        String sharedId = UUID.randomUUID().toString();
         Minecraft mc = Minecraft.getInstance();
         synchronized (FPixelWaypointManager.class) {
             if (mc != null) {
@@ -229,19 +232,71 @@ public final class FPixelWaypointManager {
                     return;
                 }
             }
-            pendingShared.addFirst(new SharedWaypoint(UUID.randomUUID().toString(), sender, wpName, x, y, z, dim));
+            pendingShared.addFirst(new SharedWaypoint(sharedId, sender, wpName, x, y, z, dim));
             while (pendingShared.size() > MAX_PENDING_SHARED) {
                 pendingShared.removeLast();
             }
         }
 
         if (mc != null && mc.gui != null && mc.gui.chatListener() != null) {
+            Component addButton = Component.literal("[+ Add Waypoint]")
+                .setStyle(
+                    Style.EMPTY
+                        .withColor(ChatFormatting.GREEN)
+                        .withBold(true)
+                        .withClickEvent(new ClickEvent.RunCommand("/fpixel_addwp " + sharedId))
+                );
             mc.gui.chatListener().handleSystemMessage(
                 Component.literal("[FPixel Waypoints] ").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
-                    .append(Component.literal("Shared '" + wpName + "' (" + x + ", " + y + ", " + z + ") — open World Map (M) to save!").withStyle(ChatFormatting.WHITE)),
+                    .append(Component.literal(sender + " shared '" + wpName + "' (" + x + ", " + y + ", " + z + ") ").withStyle(ChatFormatting.WHITE))
+                    .append(addButton),
                 false
             );
         }
+    }
+
+    /**
+     * Intercepts client-side clicks on shared waypoint chat buttons (/fpixel_addwp <id>)
+     * before they are sent to the server.
+     */
+    public static boolean tryHandleClientCommand(String rawCommand) {
+        if (rawCommand == null) {
+            return false;
+        }
+        String trimmed = rawCommand.trim();
+        if (trimmed.startsWith("/")) {
+            trimmed = trimmed.substring(1).trim();
+        }
+        if (!trimmed.toLowerCase(Locale.ROOT).startsWith("fpixel_addwp ")) {
+            return false;
+        }
+        String sharedId = trimmed.substring("fpixel_addwp ".length()).trim();
+        Minecraft mc = Minecraft.getInstance();
+        SharedWaypoint found = null;
+        synchronized (FPixelWaypointManager.class) {
+            for (SharedWaypoint sw : pendingShared) {
+                if (sw.id().equals(sharedId)) {
+                    found = sw;
+                    break;
+                }
+            }
+        }
+        if (mc != null && found != null && acceptSharedWaypoint(mc, sharedId)) {
+            if (mc.gui != null && mc.gui.chatListener() != null) {
+                mc.gui.chatListener().handleSystemMessage(
+                    Component.literal("[FPixel Waypoints] ").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+                        .append(Component.literal("Added '" + found.name() + "' (" + found.x() + ", " + found.y() + ", " + found.z() + ") to your waypoints!").withStyle(ChatFormatting.GREEN)),
+                    false
+                );
+            }
+        } else if (mc != null && mc.gui != null && mc.gui.chatListener() != null) {
+            mc.gui.chatListener().handleSystemMessage(
+                Component.literal("[FPixel Waypoints] ").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+                    .append(Component.literal("Waypoint was already added or expired.").withStyle(ChatFormatting.GRAY)),
+                false
+            );
+        }
+        return true;
     }
 
     public static synchronized boolean acceptSharedWaypoint(Minecraft mc, String sharedId) {

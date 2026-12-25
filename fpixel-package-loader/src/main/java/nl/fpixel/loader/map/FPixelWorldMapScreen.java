@@ -23,24 +23,26 @@ import nl.fpixel.loader.waypoints.FPixelWaypointManager.Waypoint;
 
 /**
  * Interactive FPixel v3 World Map & Waypoints screen (opened with M or controller DPAD-LEFT / Back).
- * - Displays explored 3x3 chunk terrain with live hover coordinates above the map
- * - Click any location on the map to create a waypoint at those exact coordinates
- * - Left Waypoints sidebar lets you create, list, center, edit (name & coords), delete, and share waypoints in chat
+ * - Opens at 1 px/block default scale with the Waypoints drawer collapsed by default
+ * - Explores each chunk upon entry; live hover coordinates above the map
+ * - Left-drag pans; Right-click opens a standalone centered New Waypoint overlay modal
+ * - Floating left Waypoints drawer casts a soft drop shadow over the map when open
  */
 public class FPixelWorldMapScreen extends Screen {
     private static final Identifier MAP_TEX_ID = Identifier.fromNamespaceAndPath("fpixel", "gui/world_map");
     private static final int[] ZOOM_LEVELS = { 1, 2, 3, 4 };
-    private static final int SIDEBAR_W = 212;
+    private static final int SIDEBAR_W = 208;
     private static final int TOP_BAR_H = 28;
     private static final int BOT_BAR_H = 18;
     private static final int MARGIN = 14;
-    private static final int FORM_H = 108;
+    private static final int MODAL_W = 228;
+    private static final int MODAL_H = 128;
     private static final int ROW_H = 38;
     private static final int SHARED_ROW_H = 32;
 
     private static final int COL_BG = 0xEE12141A;
     private static final int COL_PANEL = 0xF2181A20;
-    private static final int COL_SIDEBAR = 0xFF14161C;
+    private static final int COL_SIDEBAR = 0xF514161C;
     private static final int COL_MAP_FOG = 0xFF0B0E14;
     private static final int COL_GRID = 0xFF151C28;
     private static final int COL_BORDER = 0xFF393E4A;
@@ -51,8 +53,8 @@ public class FPixelWorldMapScreen extends Screen {
     private static final int COL_RED = 0xFFFF6B6B;
     private static final int COL_GOLD = 0xFFE8B949;
 
-    private boolean sidebarOpen = true;
-    private int zoomIndex = 2; // 3 px/block default (nice view of 3x3 chunks!)
+    private boolean sidebarOpen = false;
+    private int zoomIndex = 0; // 1 px/block default (wide zoomed-out view)
     private double viewCenterX = 0.0;
     private double viewCenterZ = 0.0;
     private boolean viewInitialized = false;
@@ -62,11 +64,10 @@ public class FPixelWorldMapScreen extends Screen {
     private double dragStartY = 0.0;
     private double dragStartViewX = 0.0;
     private double dragStartViewZ = 0.0;
-    private double dragDist = 0.0;
 
     private double sidebarScroll = 0.0;
 
-    // Inline Create/Edit Waypoint form state
+    // Standalone centered Create/Edit Waypoint modal overlay
     private boolean formOpen = false;
     private String editingWaypointId = null;
     private int formColor = FPixelWaypointManager.COLOR_PALETTE[0];
@@ -88,14 +89,15 @@ public class FPixelWorldMapScreen extends Screen {
     private int panelX, panelY, panelW, panelH;
     private int sideX, sideY, sideW, sideH;
     private int mapX, mapY, mapW, mapH;
+    private int modalX, modalY;
 
-    // Hitbox list refreshed every render for clean clickable regions
     private record ClickRect(int x, int y, int w, int h, Runnable action) {
         boolean contains(double mx, double my) {
             return mx >= x && mx < x + w && my >= y && my < y + h;
         }
     }
-    private final List<ClickRect> clickRects = new ArrayList<>();
+    private final List<ClickRect> baseClickRects = new ArrayList<>();
+    private final List<ClickRect> modalClickRects = new ArrayList<>();
 
     public FPixelWorldMapScreen() {
         super(Component.literal("FPixel World Map"));
@@ -117,6 +119,7 @@ public class FPixelWorldMapScreen extends Screen {
             viewInitialized = true;
         }
         buildFormWidgets();
+        updateFormWidgetPositions();
         updateFormWidgetVisibility();
     }
 
@@ -126,32 +129,32 @@ public class FPixelWorldMapScreen extends Screen {
         panelW = Math.max(320, this.width - MARGIN * 2);
         panelH = Math.max(220, this.height - MARGIN * 2);
 
+        // Full-width map canvas (drawer floats over it with a drop shadow)
+        mapX = panelX + 1;
+        mapY = panelY + TOP_BAR_H;
+        mapW = Math.max(64, panelW - 2);
+        mapH = panelH - TOP_BAR_H - BOT_BAR_H;
+
         sideX = panelX + 1;
         sideY = panelY + TOP_BAR_H;
-        sideW = sidebarOpen ? Math.min(SIDEBAR_W, Math.max(170, panelW / 3)) : 0;
+        sideW = Math.min(SIDEBAR_W, Math.max(170, panelW / 3));
         sideH = panelH - TOP_BAR_H - BOT_BAR_H;
 
-        mapX = sideX + sideW + (sidebarOpen ? 1 : 0);
-        mapY = panelY + TOP_BAR_H;
-        mapW = Math.max(64, (panelX + panelW - 1) - mapX);
-        mapH = panelH - TOP_BAR_H - BOT_BAR_H;
+        modalX = (this.width - MODAL_W) / 2;
+        modalY = (this.height - MODAL_H) / 2;
     }
 
     private void buildFormWidgets() {
         Font font = this.font;
-        int fx = sideX + 8;
-        int fw = Math.max(100, sideW - 16);
-        int fy = sideY + 34;
-
-        nameBox = new EditBox(font, fx, fy + 10, fw, 16, Component.literal("Name"));
+        nameBox = new EditBox(font, 0, 0, MODAL_W - 24, 16, Component.literal("Name"));
         nameBox.setMaxLength(32);
         nameBox.setHint(Component.literal("Waypoint name..."));
 
-        int cw = Math.max(32, (fw - 8) / 3);
-        int cy = fy + 40;
-        xBox = new EditBox(font, fx, cy, cw, 16, Component.literal("X"));
-        yBox = new EditBox(font, fx + cw + 4, cy, cw, 16, Component.literal("Y"));
-        zBox = new EditBox(font, fx + (cw + 4) * 2, cy, fw - (cw + 4) * 2, 16, Component.literal("Z"));
+        int fw = MODAL_W - 24;
+        int cw = (fw - 8) / 3;
+        xBox = new EditBox(font, 0, 0, cw, 16, Component.literal("X"));
+        yBox = new EditBox(font, 0, 0, cw, 16, Component.literal("Y"));
+        zBox = new EditBox(font, 0, 0, fw - (cw + 4) * 2, 16, Component.literal("Z"));
         xBox.setMaxLength(8);
         yBox.setMaxLength(6);
         zBox.setMaxLength(8);
@@ -162,27 +165,53 @@ public class FPixelWorldMapScreen extends Screen {
         addRenderableWidget(zBox);
     }
 
+    private void updateFormWidgetPositions() {
+        if (nameBox == null) {
+            return;
+        }
+        int fx = modalX + 12;
+        int fw = MODAL_W - 24;
+        int cw = (fw - 8) / 3;
+
+        nameBox.setX(fx);
+        nameBox.setY(modalY + 32);
+        nameBox.setWidth(fw);
+
+        int cy = modalY + 62;
+        xBox.setX(fx);
+        xBox.setY(cy);
+        xBox.setWidth(cw);
+
+        yBox.setX(fx + cw + 4);
+        yBox.setY(cy);
+        yBox.setWidth(cw);
+
+        zBox.setX(fx + (cw + 4) * 2);
+        zBox.setY(cy);
+        zBox.setWidth(fw - (cw + 4) * 2);
+    }
+
     private void updateFormWidgetVisibility() {
-        boolean show = sidebarOpen && formOpen;
         if (nameBox != null) {
-            nameBox.visible = show;
-            nameBox.active = show;
-            xBox.visible = show;
-            xBox.active = show;
-            yBox.visible = show;
-            yBox.active = show;
-            zBox.visible = show;
-            zBox.active = show;
+            nameBox.visible = formOpen;
+            nameBox.active = formOpen;
+            xBox.visible = formOpen;
+            xBox.active = formOpen;
+            yBox.visible = formOpen;
+            yBox.active = formOpen;
+            zBox.visible = formOpen;
+            zBox.active = formOpen;
         }
     }
 
     private void openCreateForm(String defaultName, int x, int y, int z) {
-        sidebarOpen = true;
         computeLayout();
         if (nameBox == null) {
             rebuildWidgets();
         }
+        updateFormWidgetPositions();
         formOpen = true;
+        dragging = false;
         editingWaypointId = null;
         formColor = FPixelWaypointManager.COLOR_PALETTE[0];
         nameBox.setValue(defaultName == null ? "" : defaultName);
@@ -195,9 +224,10 @@ public class FPixelWorldMapScreen extends Screen {
     }
 
     private void openEditForm(Waypoint wp) {
-        sidebarOpen = true;
         computeLayout();
+        updateFormWidgetPositions();
         formOpen = true;
+        dragging = false;
         editingWaypointId = wp.id();
         formColor = wp.color();
         nameBox.setValue(wp.name());
@@ -277,11 +307,16 @@ public class FPixelWorldMapScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTick) {
         computeLayout();
+        updateFormWidgetPositions();
         updateFormWidgetVisibility();
-        clickRects.clear();
+        baseClickRects.clear();
+        modalClickRects.clear();
 
         Minecraft mc = Minecraft.getInstance();
         Font font = this.font;
+
+        int effMouseX = formOpen ? -9999 : mouseX;
+        int effMouseY = formOpen ? -9999 : mouseY;
 
         // Outer frame
         gui.fill(panelX, panelY, panelX + panelW, panelY + panelH, COL_PANEL);
@@ -289,31 +324,36 @@ public class FPixelWorldMapScreen extends Screen {
         gui.fill(panelX + 1, panelY + 1, panelX + panelW - 1, panelY + 2, 0x4457C7FF);
 
         // Top Bar
-        renderTopBar(gui, font, mc, mouseX, mouseY);
+        renderTopBar(gui, font, mc, effMouseX, effMouseY);
 
-        // Left Waypoints Sidebar
+        // Full-width Map Canvas
+        renderMapCanvas(gui, font, mc, effMouseX, effMouseY);
+
+        // Floating Left Waypoints Drawer with soft drop shadow
         if (sidebarOpen) {
-            renderSidebar(gui, font, mc, mouseX, mouseY);
-            gui.fill(sideX + sideW, sideY, sideX + sideW + 1, sideY + sideH, COL_BORDER);
+            renderSidebarDrawer(gui, font, mc, effMouseX, effMouseY);
         }
 
-        // Map Canvas
-        renderMapCanvas(gui, font, mc, mouseX, mouseY);
-
-        // Bottom Control Hints
+        // Bottom Control Hints (clamped so it never overflows)
         gui.fill(panelX + 1, panelY + panelH - BOT_BAR_H, panelX + panelW - 1, panelY + panelH - BOT_BAR_H + 1, COL_BORDER);
-        String hint = isControllerActive()
-            ? "LS Cursor  |  A Click/Add Waypoint  |  RS Zoom/Scroll  |  B / DPAD-L Close"
-            : "Hover: Coords  |  Click Map: New Waypoint  |  Drag: Pan  |  Scroll: Zoom  |  M / Esc: Close";
-        gui.text(font, hint, panelX + 10, panelY + panelH - BOT_BAR_H + 5, COL_MUTED, false);
-
         String notice = FPixelWaypointManager.getLastNotice();
+        int noticeReserve = notice.isEmpty() ? 0 : font.width(notice) + 14;
+        String hint = isControllerActive()
+            ? "LS Cursor | X New Waypoint | RS Zoom/Scroll | B / DPAD-L Close"
+            : "Hover: Coords | Right-Click: New Waypoint | Drag: Pan | Scroll: Zoom | M / Esc";
+        String clampedHint = clampText(font, hint, Math.max(40, panelW - 20 - noticeReserve));
+        gui.text(font, clampedHint, panelX + 10, panelY + panelH - BOT_BAR_H + 5, COL_MUTED, false);
         if (!notice.isEmpty()) {
             int nw = font.width(notice);
             gui.text(font, notice, panelX + panelW - nw - 10, panelY + panelH - BOT_BAR_H + 5, COL_GREEN, false);
         }
 
-        // Render EditBox widgets on top when form is open
+        // Standalone centered modal overlay for Create / Edit Waypoint
+        if (formOpen) {
+            renderWaypointModalOverlay(gui, font, mouseX, mouseY);
+        }
+
+        // Render active EditBox widgets on top of the modal
         super.extractRenderState(gui, mouseX, mouseY, partialTick);
     }
 
@@ -321,42 +361,38 @@ public class FPixelWorldMapScreen extends Screen {
         gui.fill(panelX + 1, panelY + 2, panelX + panelW - 1, panelY + TOP_BAR_H, COL_BG);
         gui.fill(panelX + 1, panelY + TOP_BAR_H - 1, panelX + panelW - 1, panelY + TOP_BAR_H, COL_BORDER);
 
-        // Left button: toggle Waypoints sidebar
         int wpBtnW = 74;
         int wpBtnX = panelX + 6;
         int btnY = panelY + 5;
-        drawMiniButton(gui, font, wpBtnX, btnY, wpBtnW, 18, "Waypoints", sidebarOpen ? COL_ICE : COL_MUTED, mouseX, mouseY, () -> {
+        drawMiniButton(gui, font, baseClickRects, wpBtnX, btnY, wpBtnW, 18, "Waypoints", sidebarOpen ? COL_ICE : COL_MUTED, mouseX, mouseY, () -> {
             sidebarOpen = !sidebarOpen;
-            if (!sidebarOpen) closeForm();
-            computeLayout();
         });
 
-        // Right buttons: Center, -, +, Close
         int closeX = panelX + panelW - 24;
-        drawMiniButton(gui, font, closeX, btnY, 18, 18, "×", COL_RED, mouseX, mouseY, this::onClose);
+        drawMiniButton(gui, font, baseClickRects, closeX, btnY, 18, 18, "×", COL_RED, mouseX, mouseY, this::onClose);
 
         int plusX = closeX - 22;
-        drawMiniButton(gui, font, plusX, btnY, 18, 18, "+", COL_TEXT, mouseX, mouseY, () -> {
+        drawMiniButton(gui, font, baseClickRects, plusX, btnY, 18, 18, "+", COL_TEXT, mouseX, mouseY, () -> {
             if (zoomIndex < ZOOM_LEVELS.length - 1) zoomIndex++;
         });
 
         int minusX = plusX - 22;
-        drawMiniButton(gui, font, minusX, btnY, 18, 18, "-", COL_TEXT, mouseX, mouseY, () -> {
+        drawMiniButton(gui, font, baseClickRects, minusX, btnY, 18, 18, "-", COL_TEXT, mouseX, mouseY, () -> {
             if (zoomIndex > 0) zoomIndex--;
         });
 
         int centerX = minusX - 50;
-        drawMiniButton(gui, font, centerX, btnY, 46, 18, "Center", COL_ICE, mouseX, mouseY, () -> {
+        drawMiniButton(gui, font, baseClickRects, centerX, btnY, 46, 18, "Center", COL_ICE, mouseX, mouseY, () -> {
             if (mc.player != null) {
                 viewCenterX = mc.player.getX();
                 viewCenterZ = mc.player.getZ();
             }
         });
 
-        // Center readout: live hover coordinates above the map!
         int readX = wpBtnX + wpBtnW + 10;
         int maxReadW = Math.max(40, centerX - readX - 8);
-        boolean hoveringMap = mouseX >= mapX && mouseX < mapX + mapW && mouseY >= mapY && mouseY < mapY + mapH;
+        boolean hoveringDrawer = sidebarOpen && mouseX >= sideX && mouseX < sideX + sideW && mouseY >= sideY && mouseY < sideY + sideH;
+        boolean hoveringMap = !hoveringDrawer && mouseX >= mapX && mouseX < mapX + mapW && mouseY >= mapY && mouseY < mapY + mapH;
         String readout;
         int readoutColor;
         if (hoveringMap) {
@@ -387,13 +423,22 @@ public class FPixelWorldMapScreen extends Screen {
         gui.text(font, clamped, textX, panelY + 10, readoutColor, false);
     }
 
-    private void renderSidebar(GuiGraphicsExtractor gui, Font font, Minecraft mc, int mouseX, int mouseY) {
-        gui.fill(sideX, sideY, sideX + sideW, sideY + sideH, COL_SIDEBAR);
+    private void renderSidebarDrawer(GuiGraphicsExtractor gui, Font font, Minecraft mc, int mouseX, int mouseY) {
+        // Multi-layer soft drop shadow cast onto the map to the right of the drawer
+        int[] shadowAlphas = { 0x66000000, 0x4D000000, 0x33000000, 0x22000000, 0x16000000, 0x0D000000, 0x06000000 };
+        for (int i = 0; i < shadowAlphas.length; i++) {
+            int sx = sideX + sideW + 1 + i * 2;
+            if (sx < mapX + mapW) {
+                gui.fill(sx, sideY, Math.min(mapX + mapW, sx + 2), sideY + sideH, shadowAlphas[i]);
+            }
+        }
 
-        // Create Waypoint button at top of sidebar
+        gui.fill(sideX, sideY, sideX + sideW, sideY + sideH, COL_SIDEBAR);
+        gui.fill(sideX + sideW, sideY, sideX + sideW + 1, sideY + sideH, COL_BORDER);
+
         int bx = sideX + 8;
         int bw = sideW - 16;
-        drawMiniButton(gui, font, bx, sideY + 6, bw, 20, "+ Create Waypoint", COL_ICE, mouseX, mouseY, () -> {
+        drawMiniButton(gui, font, baseClickRects, bx, sideY + 6, bw, 20, "+ Create Waypoint", COL_ICE, mouseX, mouseY, () -> {
             int px = mc.player != null ? (int) Math.floor(mc.player.getX()) : 0;
             int py = mc.player != null ? (int) Math.floor(mc.player.getY()) : 64;
             int pz = mc.player != null ? (int) Math.floor(mc.player.getZ()) : 0;
@@ -401,12 +446,6 @@ public class FPixelWorldMapScreen extends Screen {
         });
 
         int listTop = sideY + 32;
-        if (formOpen) {
-            renderWaypointForm(gui, font, bx, listTop, bw, mouseX, mouseY);
-            listTop += FORM_H + 6;
-        }
-
-        // Scrollable waypoints list
         List<SharedWaypoint> shared = FPixelWaypointManager.getPendingShared();
         List<Waypoint> wps = FPixelWaypointManager.getWaypoints(mc);
         String currentDim = FPixelWorldMapManager.getCurrentDimensionKey(mc);
@@ -436,9 +475,9 @@ public class FPixelWorldMapScreen extends Screen {
                     gui.text(font, sw.x() + ", " + sw.y() + ", " + sw.z(), bx + 5, curY + 17, COL_MUTED, false);
 
                     String swId = sw.id();
-                    drawMiniButton(gui, font, bx + bw - 54, curY + 7, 34, 18, "Save", COL_GREEN, mouseX, mouseY,
+                    drawMiniButton(gui, font, baseClickRects, bx + bw - 54, curY + 7, 34, 18, "Save", COL_GREEN, mouseX, mouseY,
                         () -> FPixelWaypointManager.acceptSharedWaypoint(mc, swId));
-                    drawMiniButton(gui, font, bx + bw - 18, curY + 7, 15, 18, "×", COL_MUTED, mouseX, mouseY,
+                    drawMiniButton(gui, font, baseClickRects, bx + bw - 18, curY + 7, 15, 18, "×", COL_MUTED, mouseX, mouseY,
                         () -> FPixelWaypointManager.dismissSharedWaypoint(swId));
                 }
                 curY += SHARED_ROW_H + 3;
@@ -451,7 +490,7 @@ public class FPixelWorldMapScreen extends Screen {
 
         if (wps.isEmpty()) {
             gui.text(font, "No waypoints yet.", bx, curY + 6, 0xFF6B778B, false);
-            gui.text(font, "Click map or + Create.", bx, curY + 18, 0xFF6B778B, false);
+            gui.text(font, "Right-click map or + Create.", bx, curY + 18, 0xFF6B778B, false);
         } else {
             for (Waypoint wp : wps) {
                 if (curY + ROW_H >= listTop && curY <= sideY + sideH) {
@@ -460,9 +499,8 @@ public class FPixelWorldMapScreen extends Screen {
                     FPixelContainerScreen.drawOutline(gui, bx, curY, bw, ROW_H, 0xFF2E3545);
                     gui.fill(bx + 1, curY + 1, bx + 4, curY + ROW_H - 1, wp.color());
 
-                    // Click row top area to center map on waypoint
                     if (sameDim) {
-                        clickRects.add(new ClickRect(bx + 4, curY, bw - 8, 18, () -> {
+                        baseClickRects.add(new ClickRect(bx + 4, curY, bw - 8, 18, () -> {
                             viewCenterX = wp.x();
                             viewCenterZ = wp.z();
                         }));
@@ -480,13 +518,12 @@ public class FPixelWorldMapScreen extends Screen {
                     }
                     gui.text(font, clampText(font, meta, bw - 12), bx + 8, curY + 14, COL_MUTED, false);
 
-                    // Action buttons: Edit | Share | Del
                     int actY = curY + 24;
                     int actW = (bw - 16) / 3;
-                    drawMiniButton(gui, font, bx + 7, actY, actW, 12, "Edit", COL_ICE, mouseX, mouseY, () -> openEditForm(wp));
-                    drawMiniButton(gui, font, bx + 7 + actW + 2, actY, actW, 12, "Share", COL_GREEN, mouseX, mouseY,
+                    drawMiniButton(gui, font, baseClickRects, bx + 7, actY, actW, 12, "Edit", COL_ICE, mouseX, mouseY, () -> openEditForm(wp));
+                    drawMiniButton(gui, font, baseClickRects, bx + 7 + actW + 2, actY, actW, 12, "Share", COL_GREEN, mouseX, mouseY,
                         () -> FPixelWaypointManager.shareWaypoint(mc, wp));
-                    drawMiniButton(gui, font, bx + 7 + (actW + 2) * 2, actY, bw - 14 - (actW + 2) * 2, 12, "Del", COL_RED, mouseX, mouseY,
+                    drawMiniButton(gui, font, baseClickRects, bx + 7 + (actW + 2) * 2, actY, bw - 14 - (actW + 2) * 2, 12, "Del", COL_RED, mouseX, mouseY,
                         () -> FPixelWaypointManager.deleteWaypoint(mc, wp.id()));
                 }
                 curY += ROW_H + 3;
@@ -495,29 +532,47 @@ public class FPixelWorldMapScreen extends Screen {
         gui.disableScissor();
     }
 
-    private void renderWaypointForm(GuiGraphicsExtractor gui, Font font, int x, int y, int w, int mouseX, int mouseY) {
-        gui.fill(x, y, x + w, y + FORM_H, 0xFF1D222D);
-        FPixelContainerScreen.drawOutline(gui, x, y, w, FORM_H, COL_ICE);
+    private void renderWaypointModalOverlay(GuiGraphicsExtractor gui, Font font, int mouseX, int mouseY) {
+        // Dimmed backdrop covering entire screen
+        gui.fill(0, 0, this.width, this.height, 0x9906080D);
 
-        gui.text(font, editingWaypointId == null ? "New Waypoint" : "Edit Waypoint", x + 5, y + 3, COL_ICE, false);
-        gui.text(font, "X", x + 4, y + 32, COL_MUTED, false);
-        int cw = Math.max(32, (w - 8) / 3);
-        gui.text(font, "Y", x + cw + 8, y + 32, COL_MUTED, false);
-        gui.text(font, "Z", x + (cw + 4) * 2 + 4, y + 32, COL_MUTED, false);
+        // Soft multi-layer drop shadow around centered modal
+        gui.fill(modalX - 6, modalY - 4, modalX + MODAL_W + 6, modalY + MODAL_H + 10, 0x22000000);
+        gui.fill(modalX - 3, modalY - 2, modalX + MODAL_W + 3, modalY + MODAL_H + 6, 0x44000000);
+        gui.fill(modalX - 1, modalY + 1, modalX + MODAL_W + 1, modalY + MODAL_H + 3, 0x66000000);
+
+        // Modal card
+        gui.fill(modalX, modalY, modalX + MODAL_W, modalY + MODAL_H, 0xFF181C24);
+        FPixelContainerScreen.drawOutline(gui, modalX, modalY, MODAL_W, MODAL_H, COL_ICE);
+        gui.fill(modalX + 1, modalY + 1, modalX + MODAL_W - 1, modalY + 2, 0x6657C7FF);
+
+        // Header
+        String title = editingWaypointId == null ? "New Waypoint" : "Edit Waypoint";
+        gui.text(font, title, modalX + 12, modalY + 9, COL_ICE, false);
+        drawMiniButton(gui, font, modalClickRects, modalX + MODAL_W - 24, modalY + 6, 16, 16, "×", COL_MUTED, mouseX, mouseY, this::closeForm);
+        gui.fill(modalX + 10, modalY + 24, modalX + MODAL_W - 10, modalY + 25, COL_BORDER);
+
+        // Labels for coord fields
+        int fx = modalX + 12;
+        int fw = MODAL_W - 24;
+        int cw = (fw - 8) / 3;
+        gui.text(font, "X", fx, modalY + 52, COL_MUTED, false);
+        gui.text(font, "Y", fx + cw + 4, modalY + 52, COL_MUTED, false);
+        gui.text(font, "Z", fx + (cw + 4) * 2, modalY + 52, COL_MUTED, false);
 
         // Color swatch cycle button
-        int colorY = y + 62;
-        gui.fill(x + 4, colorY + 2, x + 18, colorY + 16, formColor);
-        FPixelContainerScreen.drawOutline(gui, x + 4, colorY + 2, 14, 14, COL_BORDER);
-        drawMiniButton(gui, font, x + 22, colorY, w - 26, 18,
+        int colorY = modalY + 83;
+        gui.fill(fx, colorY + 1, fx + 15, colorY + 16, formColor);
+        FPixelContainerScreen.drawOutline(gui, fx, colorY + 1, 15, 15, COL_BORDER);
+        drawMiniButton(gui, font, modalClickRects, fx + 19, colorY, fw - 19, 17,
             "Color: " + FPixelWaypointManager.nextColorLabel(formColor), formColor, mouseX, mouseY,
             () -> formColor = FPixelWaypointManager.cycleColor(formColor));
 
         // Save / Cancel buttons
-        int btnY = y + 84;
-        int half = (w - 12) / 2;
-        drawMiniButton(gui, font, x + 4, btnY, half, 18, "Save", COL_GREEN, mouseX, mouseY, this::saveForm);
-        drawMiniButton(gui, font, x + 8 + half, btnY, w - 12 - half, 18, "Cancel", COL_MUTED, mouseX, mouseY, this::closeForm);
+        int btnY = modalY + 105;
+        int half = (fw - 6) / 2;
+        drawMiniButton(gui, font, modalClickRects, fx, btnY, half, 17, "Save", COL_GREEN, mouseX, mouseY, this::saveForm);
+        drawMiniButton(gui, font, modalClickRects, fx + half + 6, btnY, fw - half - 6, 17, "Cancel", COL_MUTED, mouseX, mouseY, this::closeForm);
     }
 
     private void renderMapCanvas(GuiGraphicsExtractor gui, Font font, Minecraft mc, int mouseX, int mouseY) {
@@ -558,15 +613,15 @@ public class FPixelWorldMapScreen extends Screen {
             );
         }
 
-        // Highlight active 3x3 chunk exploration area around player
+        // Subtle outline around the current chunk the player is standing in
         if (mc.player != null) {
             int pcx = Math.floorDiv((int) Math.floor(mc.player.getX()), 16);
             int pcz = Math.floorDiv((int) Math.floor(mc.player.getZ()), 16);
-            int ax1 = worldToScreenX((pcx - 1) * 16);
-            int az1 = worldToScreenZ((pcz - 1) * 16);
-            int ax2 = worldToScreenX((pcx + 2) * 16);
-            int az2 = worldToScreenZ((pcz + 2) * 16);
-            FPixelContainerScreen.drawOutline(gui, ax1, az1, ax2 - ax1, az2 - az1, 0x6657C7FF);
+            int ax1 = worldToScreenX(pcx * 16);
+            int az1 = worldToScreenZ(pcz * 16);
+            int ax2 = worldToScreenX((pcx + 1) * 16);
+            int az2 = worldToScreenZ((pcz + 1) * 16);
+            FPixelContainerScreen.drawOutline(gui, ax1, az1, Math.max(1, ax2 - ax1), Math.max(1, az2 - az1), 0x5557C7FF);
         }
 
         // Waypoint markers for current dimension
@@ -580,10 +635,8 @@ public class FPixelWorldMapScreen extends Screen {
             if (sx < mapX - 40 || sx > mapX + mapW + 40 || sz < mapY - 20 || sz > mapY + mapH + 20) {
                 continue;
             }
-            // Pin diamond/box
             gui.fill(sx - 4, sz - 4, sx + 4, sz + 4, 0xFF0A0D12);
             gui.fill(sx - 3, sz - 3, sx + 3, sz + 3, wp.color());
-            // Name pill
             String name = wp.name();
             int nw = font.width(name);
             int px = sx - nw / 2;
@@ -604,8 +657,9 @@ public class FPixelWorldMapScreen extends Screen {
             gui.fill(tipX - 2, tipZ - 2, tipX + 2, tipZ + 2, 0xFFFFFFFF);
         }
 
-        // Hover crosshair
-        if (mouseX >= mapX && mouseX < mapX + mapW && mouseY >= mapY && mouseY < mapY + mapH) {
+        // Hover crosshair (hidden when hovering floating drawer or modal)
+        boolean hoveringDrawer = sidebarOpen && mouseX >= sideX && mouseX < sideX + sideW && mouseY >= sideY && mouseY < sideY + sideH;
+        if (!hoveringDrawer && mouseX >= mapX && mouseX < mapX + mapW && mouseY >= mapY && mouseY < mapY + mapH) {
             gui.fill(mouseX - 5, mouseY, mouseX + 6, mouseY + 1, 0x88FFFFFF);
             gui.fill(mouseX, mouseY - 5, mouseX + 1, mouseY + 6, 0x88FFFFFF);
         }
@@ -659,6 +713,7 @@ public class FPixelWorldMapScreen extends Screen {
     private void drawMiniButton(
         GuiGraphicsExtractor gui,
         Font font,
+        List<ClickRect> targetList,
         int x,
         int y,
         int w,
@@ -674,7 +729,7 @@ public class FPixelWorldMapScreen extends Screen {
         FPixelContainerScreen.drawOutline(gui, x, y, w, h, hovered ? accentColor : 0xFF394256);
         int tw = font.width(label);
         gui.text(font, label, x + (w - tw) / 2, y + (h - 7) / 2, hovered ? COL_TEXT : accentColor, false);
-        clickRects.add(new ClickRect(x, y, w, h, onClick));
+        targetList.add(new ClickRect(x, y, w, h, onClick));
     }
 
     private static String clampText(Font font, String text, int maxW) {
@@ -693,28 +748,59 @@ public class FPixelWorldMapScreen extends Screen {
         double mx = event.x();
         double my = event.y();
 
-        // Let active EditBoxes handle focus & clicks first
-        if (super.mouseClicked(event, isDoubleClick)) {
+        // When the standalone modal is open, block clicks to map/drawer underneath
+        if (formOpen) {
+            if (super.mouseClicked(event, isDoubleClick)) {
+                return true;
+            }
+            if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+                for (int i = modalClickRects.size() - 1; i >= 0; i--) {
+                    ClickRect rect = modalClickRects.get(i);
+                    if (rect.contains(mx, my)) {
+                        rect.action().run();
+                        return true;
+                    }
+                }
+                boolean insideModal = mx >= modalX && mx < modalX + MODAL_W && my >= modalY && my < modalY + MODAL_H;
+                if (!insideModal) {
+                    closeForm();
+                }
+            }
             return true;
         }
 
-        // Check buttons / sidebar rows
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
-            for (int i = clickRects.size() - 1; i >= 0; i--) {
-                ClickRect rect = clickRects.get(i);
+            for (int i = baseClickRects.size() - 1; i >= 0; i--) {
+                ClickRect rect = baseClickRects.get(i);
                 if (rect.contains(mx, my)) {
                     rect.action().run();
                     return true;
                 }
             }
-            // Start potential pan or click-to-waypoint on the map canvas
+            // Swallow clicks inside the floating drawer so they don't pan the map behind it
+            if (sidebarOpen && mx >= sideX && mx < sideX + sideW && my >= sideY && my < sideY + sideH) {
+                return true;
+            }
+            // Left-drag pans the map
             if (mx >= mapX && mx < mapX + mapW && my >= mapY && my < mapY + mapH) {
                 dragging = true;
                 dragStartX = mx;
                 dragStartY = my;
                 dragStartViewX = viewCenterX;
                 dragStartViewZ = viewCenterZ;
-                dragDist = 0.0;
+                return true;
+            }
+        }
+
+        // Right-click on the map opens the standalone New Waypoint modal at those coordinates
+        if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
+            boolean insideDrawer = sidebarOpen && mx >= sideX && mx < sideX + sideW && my >= sideY && my < sideY + sideH;
+            if (!insideDrawer && mx >= mapX && mx < mapX + mapW && my >= mapY && my < mapY + mapH) {
+                int wx = screenToWorldX(mx);
+                int wz = screenToWorldZ(my);
+                Integer wy = FPixelWorldMapManager.getSurfaceY(wx, wz);
+                int defaultY = wy != null ? wy : (Minecraft.getInstance().player != null ? (int) Math.floor(Minecraft.getInstance().player.getY()) : 64);
+                openCreateForm("", wx, defaultY, wz);
                 return true;
             }
         }
@@ -723,10 +809,9 @@ public class FPixelWorldMapScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-        if (dragging) {
+        if (dragging && !formOpen) {
             double totalDx = event.x() - dragStartX;
             double totalDy = event.y() - dragStartY;
-            dragDist = Math.hypot(totalDx, totalDy);
             viewCenterX = dragStartViewX - totalDx / pxPerBlock();
             viewCenterZ = dragStartViewZ - totalDy / pxPerBlock();
             return true;
@@ -738,13 +823,6 @@ public class FPixelWorldMapScreen extends Screen {
     public boolean mouseReleased(MouseButtonEvent event) {
         if (dragging && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             dragging = false;
-            if (dragDist <= 5.0) {
-                int wx = screenToWorldX(event.x());
-                int wz = screenToWorldZ(event.y());
-                Integer wy = FPixelWorldMapManager.getSurfaceY(wx, wz);
-                int defaultY = wy != null ? wy : (Minecraft.getInstance().player != null ? (int) Math.floor(Minecraft.getInstance().player.getY()) : 64);
-                openCreateForm("", wx, defaultY, wz);
-            }
             return true;
         }
         return super.mouseReleased(event);
@@ -752,6 +830,9 @@ public class FPixelWorldMapScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double scrollX, double scrollY) {
+        if (formOpen) {
+            return true;
+        }
         if (sidebarOpen && mx >= sideX && mx < sideX + sideW && my >= sideY && my < sideY + sideH) {
             sidebarScroll = Math.max(0.0, sidebarScroll - scrollY * 18.0);
             return true;

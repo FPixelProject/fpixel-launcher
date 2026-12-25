@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'nl.fpixel'
-version = '0.2.0'
+version = '0.2.1'
 
 java {
     sourceCompatibility = JavaVersion.VERSION_25
@@ -35,7 +35,7 @@ tasks.withType(JavaCompile).configureEach {
 
 jar {
     archiveBaseName = 'fpixel-package-loader'
-    archiveVersion = '0.2.0'
+    archiveVersion = '0.2.1'
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
         attributes(

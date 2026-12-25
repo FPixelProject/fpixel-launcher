@@ -161,12 +161,14 @@ public final class FPixelWorldMapManager {
         boolean anyChanged = false;
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
-        // Strictly sample ONLY the 3x3 chunk area around the player
-        for (int cz = playerChunkZ - 1; cz <= playerChunkZ + 1; cz++) {
-            for (int cx = playerChunkX - 1; cx <= playerChunkX + 1; cx++) {
+        // Explore ONLY the chunk the player has entered
+        int cz = playerChunkZ;
+        int cx = playerChunkX;
+        {
+            {
                 LevelChunk chunk = level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
                 if (chunk == null) {
-                    continue;
+                    return;
                 }
                 long key = chunkKey(cx, cz);
                 ExploredChunk ec = explored.computeIfAbsent(key, k -> new ExploredChunk(0, 0));
