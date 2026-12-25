@@ -50,6 +50,8 @@ struct RunningLocalWorld {
     pid: u32,
     world_dir: String,
     forwarding_secret: String,
+    packages: Vec<String>,
+    runtime_sha256: String,
     stdin: Option<ChildStdin>,
     child: Child,
 }
@@ -717,6 +719,22 @@ async fn sync_world_lua_packages(world_dir: &Path, enabled_ids: &[String]) {
     }
 }
 
+fn normalize_package_ids(packages: Option<&[String]>) -> Vec<String> {
+    let mut ids: Vec<String> = packages
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 #[tauri::command]
 pub async fn start_local_singleplayer_world(
     app: AppHandle,
@@ -730,11 +748,22 @@ pub async fn start_local_singleplayer_world(
     }
     ensure_java_available().await?;
 
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
+    let runtime_agent = resolve_server_runtime_agent(&app, &app_data_dir).await?;
+    let desired_runtime_sha256 = tokio::fs::read(&runtime_agent)
+        .await
+        .map(|b| crate::updater::sha256_hex(&b))
+        .unwrap_or_default();
+    let desired_packages = normalize_package_ids(request.packages.as_deref());
+
     let mut preopened_tunnel: Option<tunnel::OpenedTunnel> = None;
     let mut tunnel_error: Option<String> = None;
 
     // Reuse an already-running local FPixel server runtime subprocess for this world when its Velocity
-    // forwarding mode matches; restart it cleanly if we need to enable forwarding.
+    // forwarding mode, server runtime JAR, and enabled packages match; restart cleanly if any changed.
     {
         let existing_info = {
             let mut map = local_state.inner.lock().await;
@@ -745,6 +774,8 @@ pub async fn start_local_singleplayer_world(
                         entry.pid,
                         entry.world_dir.clone(),
                         entry.forwarding_secret.clone(),
+                        entry.packages.clone(),
+                        entry.runtime_sha256.clone(),
                     ))
                 } else {
                     map.remove(&world_id);
@@ -755,7 +786,7 @@ pub async fn start_local_singleplayer_world(
             }
         };
 
-        if let Some((port, pid, world_dir, existing_secret)) = existing_info {
+        if let Some((port, pid, world_dir, existing_secret, existing_packages, existing_runtime_sha256)) = existing_info {
             let opened = match (
                 request.engine_ws_url.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 request.access_token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
@@ -778,10 +809,14 @@ pub async fn start_local_singleplayer_world(
                 .map(|t| t.velocity_forwarding_secret.as_str())
                 .unwrap_or("");
 
-            if opened.is_some() && desired_secret != existing_secret.as_str() {
-                // Local server runtime was started with a different Velocity forwarding secret (e.g. offline mode);
-                // shut it down and fall through to restart with the active tunnel's secret.
-                eprintln!("[local_world] restarting {world_id} to apply Velocity forwarding secret");
+            let secret_changed = opened.is_some() && desired_secret != existing_secret.as_str();
+            let packages_changed = desired_packages != existing_packages;
+            let runtime_changed = desired_runtime_sha256 != existing_runtime_sha256;
+
+            if secret_changed || packages_changed || runtime_changed {
+                eprintln!(
+                    "[local_world] restarting {world_id} to apply updated state (secret_changed={secret_changed}, packages_changed={packages_changed}, runtime_changed={runtime_changed})"
+                );
                 let removed = local_state.inner.lock().await.remove(&world_id);
                 if let Some(entry) = removed {
                     shutdown_world_process(entry).await;
@@ -810,11 +845,6 @@ pub async fn start_local_singleplayer_world(
         }
     }
 
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
-    let runtime_agent = resolve_server_runtime_agent(&app, &app_data_dir).await?;
     let server_classpath = ensure_mojang_server_classpath(&app_data_dir).await?;
 
     let world_dir = app_data_dir.join("singleplayer-worlds").join(&world_id);
@@ -940,6 +970,8 @@ pub async fn start_local_singleplayer_world(
             pid,
             world_dir: world_dir_str.clone(),
             forwarding_secret: forwarding_secret.to_string(),
+            packages: desired_packages,
+            runtime_sha256: desired_runtime_sha256,
             stdin,
             child,
         },
@@ -1080,5 +1112,21 @@ mod tests {
     fn renders_quoted_classpath_argfile() {
         let content = render_classpath_argfile("C:/a b/server.jar;C:/c d/lib.jar");
         assert_eq!(content, "-cp\n\"C:/a b/server.jar;C:/c d/lib.jar\"\n");
+    }
+
+    #[test]
+    fn normalizes_sorts_and_dedups_package_ids() {
+        let raw = vec![
+            " Villager-News ".to_string(),
+            "custom_pkg".to_string(),
+            "villager-news".to_string(),
+            "../evil".to_string(),
+            "".to_string(),
+        ];
+        assert_eq!(
+            normalize_package_ids(Some(&raw)),
+            vec!["custom_pkg".to_string(), "villager-news".to_string()]
+        );
+        assert!(normalize_package_ids(None).is_empty());
     }
 }
