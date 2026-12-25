@@ -29,6 +29,7 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
     private static final String TARGET_TOAST_MANAGER = "net/minecraft/client/gui/components/toasts/ToastManager";
     private static final String TARGET_LOADING_OVERLAY = "net/minecraft/client/gui/screens/LoadingOverlay";
     private static final String TARGET_MINECRAFT = "net/minecraft/client/Minecraft";
+    private static final String TARGET_CHAT_COMPONENT = "net/minecraft/client/gui/components/ChatComponent";
     private static final String HOOKS_OWNER = "nl/fpixel/loader/FPixelClientHooks";
 
     @Override
@@ -62,6 +63,9 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
         }
         if (TARGET_MINECRAFT.equals(className)) {
             return transformMinecraft(classfileBuffer);
+        }
+        if (TARGET_CHAT_COMPONENT.equals(className)) {
+            return transformChatComponent(classfileBuffer);
         }
         return null;
     }
@@ -352,7 +356,7 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
                                 super.visitVarInsn(Opcodes.ALOAD, 0);
                                 super.visitMethodInsn(
                                     Opcodes.INVOKESTATIC,
-                                    "nl/fpixel/loader/FPixelControllerManager",
+                                    HOOKS_OWNER,
                                     "onClientTick",
                                     "(Lnet/minecraft/client/Minecraft;)V",
                                     false
@@ -377,6 +381,40 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
                                 );
                             }
                             super.visitInsn(opcode);
+                        }
+                    };
+                }
+                return mv;
+            }
+        };
+        reader.accept(visitor, 0);
+        return writer.toByteArray();
+    }
+
+    static byte[] transformChatComponent(byte[] bytecode) {
+        ClassReader reader = new ClassReader(bytecode);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                boolean isPlayerMsg = "addPlayerMessage".equals(name)
+                    && "(Lnet/minecraft/network/chat/Component;Lnet/minecraft/network/chat/MessageSignature;Lnet/minecraft/client/multiplayer/chat/GuiMessageTag;)V".equals(descriptor);
+                boolean isSystemMsg = "addClientSystemMessage".equals(name)
+                    && "(Lnet/minecraft/network/chat/Component;)V".equals(descriptor);
+                if (isPlayerMsg || isSystemMsg) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            super.visitVarInsn(Opcodes.ALOAD, 1);
+                            super.visitMethodInsn(
+                                Opcodes.INVOKESTATIC,
+                                HOOKS_OWNER,
+                                "onChatMessage",
+                                "(Lnet/minecraft/network/chat/Component;)V",
+                                false
+                            );
                         }
                     };
                 }

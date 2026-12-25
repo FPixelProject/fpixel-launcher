@@ -1630,6 +1630,9 @@ async fn execute_launch(
             "fpixel.nl:25565"
         };
         extra_jvm_args.push(format!("-Dfpixel.proxy.address={proxy_addr}"));
+        if !world_name.is_empty() {
+            extra_jvm_args.push(format!("-Dfpixel.world.name={world_name}"));
+        }
         if let Some(api_url) = request.platform_api_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             extra_jvm_args.push(format!("-Dfpixel.platform.url={api_url}"));
         }

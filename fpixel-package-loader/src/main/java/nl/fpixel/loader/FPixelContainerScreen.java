@@ -383,7 +383,7 @@ public class FPixelContainerScreen extends ContainerScreen {
         return x + font.width(label);
     }
 
-    static void drawOutline(GuiGraphicsExtractor gui, int x, int y, int w, int h, int color) {
+    public static void drawOutline(GuiGraphicsExtractor gui, int x, int y, int w, int h, int color) {
         gui.fill(x, y, x + w, y + 1, color);
         gui.fill(x, y + h - 1, x + w, y + h, color);
         gui.fill(x, y, x + 1, y + h, color);

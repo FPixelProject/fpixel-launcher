@@ -24,6 +24,7 @@ public final class FPixelClientRuntime {
     private static volatile String platformApiUrl = "http://fpixel.nl:3000";
     private static volatile String playerRank = "";
     private static volatile String inputMode = "Keyboard & Mouse";
+    private static volatile String currentWorldName = "";
 
     private static volatile float bootstrapProgress = 0.0f;
     private static volatile String bootstrapStage = "Initializing FPixel API...";
@@ -50,6 +51,10 @@ public final class FPixelClientRuntime {
         String configuredInput = System.getProperty("fpixel.input.mode", "").trim();
         if (!configuredInput.isEmpty()) {
             inputMode = configuredInput;
+        }
+        String configuredWorld = System.getProperty("fpixel.world.name", "").trim();
+        if (!configuredWorld.isEmpty()) {
+            currentWorldName = configuredWorld;
         }
 
         final int ipcPort;
@@ -144,6 +149,49 @@ public final class FPixelClientRuntime {
         if (mode != null && !mode.isBlank()) {
             inputMode = mode;
         }
+    }
+
+    public static String getCurrentWorldName() {
+        return currentWorldName;
+    }
+
+    public static void setCurrentWorldName(String name) {
+        currentWorldName = name == null ? "" : name.trim();
+    }
+
+    public static String sanitizeKey(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "default";
+        }
+        String cleaned = raw.trim().toLowerCase(java.util.Locale.ROOT)
+            .replaceAll("[^a-z0-9_-]+", "-")
+            .replaceAll("^-+|-+$", "");
+        return cleaned.isEmpty() ? "default" : cleaned;
+    }
+
+    public static java.nio.file.Path resolveWorldStorageDir(Minecraft mc) {
+        String playerId = "default";
+        if (mc != null && mc.getUser() != null && mc.getUser().getProfileId() != null) {
+            playerId = mc.getUser().getProfileId().toString();
+        } else if (mc != null && mc.player != null && mc.player.getUUID() != null) {
+            playerId = mc.player.getUUID().toString();
+        }
+        String worldKey = currentWorldName;
+        if (worldKey == null || worldKey.isBlank()) {
+            if (mc != null && mc.getCurrentServer() != null) {
+                worldKey = mc.getCurrentServer().name != null && !mc.getCurrentServer().name.isBlank()
+                    ? mc.getCurrentServer().name
+                    : mc.getCurrentServer().ip;
+            } else {
+                worldKey = "local-world";
+            }
+        }
+        java.nio.file.Path base = mc != null && mc.gameDirectory != null
+            ? mc.gameDirectory.toPath()
+            : java.nio.file.Path.of(".");
+        return base.resolve("fpixel-data")
+            .resolve(sanitizeKey(playerId))
+            .resolve(sanitizeKey(worldKey));
     }
 
     public static float getBootstrapProgress() {

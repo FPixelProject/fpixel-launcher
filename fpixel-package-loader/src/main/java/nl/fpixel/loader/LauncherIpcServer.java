@@ -161,6 +161,7 @@ public final class LauncherIpcServer {
                 final String targetName = name;
                 Minecraft mc = Minecraft.getInstance();
                 mc.execute(() -> {
+                    FPixelClientRuntime.setCurrentWorldName(targetName);
                     FPixelTitleScreen parent = new FPixelTitleScreen();
                     if (mc.level != null) {
                         mc.disconnect(parent, false);

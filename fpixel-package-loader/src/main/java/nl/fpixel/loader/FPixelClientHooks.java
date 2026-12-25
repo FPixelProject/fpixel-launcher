@@ -288,6 +288,23 @@ public final class FPixelClientHooks {
             && st.getToken() == SystemToast.SystemToastId.UNSECURE_SERVER_WARNING;
     }
 
+    public static void onClientTick(Minecraft mc) {
+        FPixelControllerManager.onClientTick(mc);
+        try {
+            nl.fpixel.loader.map.FPixelWorldMapManager.onClientTick(mc);
+        } catch (Throwable t) {
+            System.err.println("[FPixelWorldMap] tick error: " + t.getMessage());
+        }
+    }
+
+    public static void onChatMessage(Component message) {
+        try {
+            nl.fpixel.loader.waypoints.FPixelWaypointManager.onChatMessageReceived(message);
+        } catch (Throwable t) {
+            System.err.println("[FPixelWaypoints] chat hook error: " + t.getMessage());
+        }
+    }
+
     /**
      * Opens the Recipe Book by default the first time each RecipeBook screen type
      * opens (when the window is wide enough), while respecting manual toggles afterward.

@@ -50,7 +50,9 @@ public final class FPixelControllerManager {
     private static boolean prevR3 = false;
     private static boolean prevDpadUp = false;
     private static boolean prevDpadDown = false;
+    private static boolean prevDpadLeft = false;
     private static boolean prevDpadRight = false;
+    private static boolean prevBack = false;
     private static boolean prevStart = false;
     private static boolean prevMenuLeftDown = false;
     private static boolean prevMenuRightDown = false;
@@ -171,7 +173,9 @@ public final class FPixelControllerManager {
         boolean r3 = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_RIGHT_STICK);
         boolean dpadUp = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_DPAD_UP);
         boolean dpadDown = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+        boolean dpadLeft = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_DPAD_LEFT);
         boolean dpadRight = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+        boolean back = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_BACK);
         boolean start = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_START);
 
         boolean rtHeld = rt > TRIGGER_THRESHOLD;
@@ -180,7 +184,7 @@ public final class FPixelControllerManager {
         boolean anyActive = Math.abs(lx) > MOVE_DEADZONE || Math.abs(ly) > MOVE_DEADZONE
             || Math.abs(rx) > LOOK_DEADZONE || Math.abs(ry) > LOOK_DEADZONE
             || south || east || west || north || lb || rb || rtHeld || ltHeld || l3 || r3
-            || dpadUp || dpadDown || dpadRight || start;
+            || dpadUp || dpadDown || dpadLeft || dpadRight || back || start;
         if (anyActive) {
             FPixelClientRuntime.setInputMode(detectedFamily);
         }
@@ -216,8 +220,10 @@ public final class FPixelControllerManager {
                 );
                 prevMenuShiftLeftDown = north;
             }
-            // B / Circle or Start -> Close current menu
-            if (((east && !prevEast) || (start && !prevStart)) && mc.gui.screen() != null) {
+            // B / Circle or Start (or DPAD-LEFT / Back when inside World Map) -> Close current menu
+            boolean closeMapBtn = (mc.gui.screen() instanceof nl.fpixel.loader.map.FPixelWorldMapScreen)
+                && ((dpadLeft && !prevDpadLeft) || (back && !prevBack));
+            if (((east && !prevEast) || (start && !prevStart) || closeMapBtn) && mc.gui.screen() != null) {
                 mc.gui.screen().onClose();
             }
             // D-Pad Up / Down -> Scroll
@@ -299,6 +305,10 @@ public final class FPixelControllerManager {
             if (dpadDown && !prevDpadDown) {
                 clickMapping(opts.keyDrop);
             }
+            // DPAD-LEFT / Back (View) -> Open FPixel World Map
+            if ((dpadLeft && !prevDpadLeft) || (back && !prevBack)) {
+                nl.fpixel.loader.map.FPixelWorldMapManager.openMapScreen(mc);
+            }
             // DPAD-RIGHT -> Chat
             if (dpadRight && !prevDpadRight) {
                 clickMapping(opts.keyChat);
@@ -320,7 +330,9 @@ public final class FPixelControllerManager {
         prevR3 = r3;
         prevDpadUp = dpadUp;
         prevDpadDown = dpadDown;
+        prevDpadLeft = dpadLeft;
         prevDpadRight = dpadRight;
+        prevBack = back;
         prevStart = start;
     }
 
