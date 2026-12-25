@@ -922,6 +922,13 @@ export async function installLauncherUpdate(downloadUrl: string, assetName: stri
   })
 }
 
+export async function syncRuntimePackages(channel: UpdateChannel): Promise<string[]> {
+  if (!isTauriRuntime()) {
+    return []
+  }
+  return invoke<string[]>('sync_runtime_packages', { channel })
+}
+
 export async function onLauncherUpdateProgress(
   callback: (progress: LauncherUpdateProgress) => void,
 ): Promise<() => void> {

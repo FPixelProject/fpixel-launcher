@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +104,48 @@ pub async fn sync_runtime_asset(channel: &str, asset_key: &str, dest_path: &Path
     }
     eprintln!("[updater] Synced OTA runtime asset '{asset_key}' ({norm_channel})");
     true
+}
+
+#[tauri::command]
+pub async fn sync_runtime_packages(
+    app: tauri::AppHandle,
+    channel: String,
+) -> Result<Vec<String>, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
+    let instance_dir = app_data_dir
+        .join("minecraft")
+        .join("instances")
+        .join("fpixel-v3");
+
+    let targets: [(&str, PathBuf); 3] = [
+        (
+            "package_loader",
+            instance_dir.join("loader").join("fpixel-package-loader.jar"),
+        ),
+        (
+            "default_resource_pack",
+            instance_dir
+                .join("resourcepacks")
+                .join("FPixel-Default-Dark-26.3.zip"),
+        ),
+        (
+            "server_runtime",
+            app_data_dir
+                .join("server-cache")
+                .join("fpixel-server-runtime.jar"),
+        ),
+    ];
+
+    let mut synced = Vec::new();
+    for (key, dest) in targets {
+        if sync_runtime_asset(&channel, key, &dest).await {
+            synced.push(key.to_string());
+        }
+    }
+    Ok(synced)
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -104,6 +104,7 @@ fn main() {
             local_world::stop_local_singleplayer_world,
             platform_http_request,
             updater::install_launcher_update,
+            updater::sync_runtime_packages,
         ])
         .build(tauri::generate_context!())
         .expect("error while building FPixel v3 Launcher");

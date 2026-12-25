@@ -1,8 +1,30 @@
 import { useCallback, useEffect, useState } from 'react'
-import { appConfig, packagesApi } from '../../lib/config'
-import { button, field, panel } from '../../lib/styles'
+import {
+  appConfig,
+  findMatchingReleaseAsset,
+  getSavedUpdateChannel,
+  installLauncherUpdate,
+  packagesApi,
+  setSavedUpdateChannel,
+  syncRuntimePackages,
+  UPDATE_CHANNELS,
+  updatesApi,
+  type ReleaseCheckResult,
+  type UpdateChannel,
+} from '../../lib/config'
+import { button, field, panel, primary } from '../../lib/styles'
 import type { Notify, RegistryPackage, RegistryPackageType } from '../../lib/types'
 import { Icon } from '../ui/Icon'
+
+const CHANNEL_LABELS: Record<UpdateChannel, string> = {
+  stable: 'Stable',
+  beta: 'Beta',
+  canary: 'Canary',
+}
+
+function isTauriDesktop(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
 
 const filters: ReadonlyArray<'All' | RegistryPackageType> = ['All', 'base', 'loader', 'core', 'gameplay', 'mod']
 
@@ -23,6 +45,42 @@ export function Packages({ notify }: { notify: Notify }) {
   const [filter, setFilter] = useState<'All' | RegistryPackageType>('All')
   const [selectedId, setSelectedId] = useState('')
   const [updatedAt, setUpdatedAt] = useState('')
+  const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() => getSavedUpdateChannel())
+  const [updateResult, setUpdateResult] = useState<ReleaseCheckResult | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [installingUpdate, setInstallingUpdate] = useState(false)
+  const [syncingRuntime, setSyncingRuntime] = useState(false)
+
+  const checkLauncherUpdate = useCallback(
+    async (channel: UpdateChannel, silent = false) => {
+      setCheckingUpdate(true)
+      try {
+        const res = await updatesApi.checkForUpdate(channel)
+        setUpdateResult(res)
+        if (!silent) {
+          if (!res.latestRelease) {
+            notify(`No ${CHANNEL_LABELS[channel]} release published yet.`)
+          } else if (res.hasUpdate) {
+            notify(`Launcher update available: ${res.latestRelease.tag_name}`)
+          } else {
+            notify(`Launcher is up to date on ${CHANNEL_LABELS[channel]}.`)
+          }
+        }
+      } catch (err) {
+        if (!silent) {
+          notify(err instanceof Error ? err.message : 'Failed to check for launcher updates.')
+        }
+      } finally {
+        setCheckingUpdate(false)
+      }
+    },
+    [notify],
+  )
+
+  useEffect(() => {
+    void checkLauncherUpdate(updateChannel, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const loadRegistry = useCallback(async () => {
     if (!registryUrl) {
@@ -83,6 +141,111 @@ export function Packages({ notify }: { notify: Notify }) {
 
   return (
     <section aria-label="Package manager" className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
+      <div className={`${panel} flex shrink-0 flex-wrap items-center justify-between gap-2 p-2.5 text-xs`}>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono font-bold text-ice uppercase">Updates & Channels</span>
+          <span className="border border-edge bg-slot px-1.5 py-0.5 font-mono text-white">
+            v{appConfig.appVersion} · {appConfig.updateChannel.toUpperCase()}
+          </span>
+          {updateResult?.hasUpdate && updateResult.latestRelease ? (
+            <span className="font-mono text-online">
+              New: <strong>{updateResult.latestRelease.tag_name}</strong>
+            </span>
+          ) : updateResult?.latestRelease ? (
+            <span className="font-mono text-muted">
+              Latest: {updateResult.latestRelease.tag_name}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <select
+            aria-label="Update Channel"
+            className={`${field} min-h-8! py-1! text-xs`}
+            value={updateChannel}
+            onChange={(e) => {
+              const next = e.target.value as UpdateChannel
+              setUpdateChannel(next)
+              setSavedUpdateChannel(next)
+              setUpdateResult(null)
+              notify(`Update channel set to ${CHANNEL_LABELS[next]}`)
+              void checkLauncherUpdate(next, true)
+            }}
+          >
+            {UPDATE_CHANNELS.map((ch) => (
+              <option key={ch} value={ch}>
+                {CHANNEL_LABELS[ch]}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className={`${button} min-h-8! px-2.5! text-xs`}
+            disabled={checkingUpdate}
+            onClick={() => void checkLauncherUpdate(updateChannel, false)}
+          >
+            {checkingUpdate ? 'Checking...' : 'Check Updates'}
+          </button>
+          {updateResult?.hasUpdate && updateResult.latestRelease && (() => {
+            const asset = findMatchingReleaseAsset(updateResult.latestRelease.assets)
+            if (isTauriDesktop() && asset) {
+              return (
+                <button
+                  type="button"
+                  className={`${primary} min-h-8! px-2.5! text-xs`}
+                  disabled={installingUpdate}
+                  onClick={async () => {
+                    setInstallingUpdate(true)
+                    try {
+                      await installLauncherUpdate(asset.browser_download_url, asset.name)
+                      notify(`Updating to ${updateResult.latestRelease?.tag_name}...`)
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : String(err))
+                      setInstallingUpdate(false)
+                    }
+                  }}
+                >
+                  {installingUpdate ? 'Updating...' : 'Update & Restart'}
+                </button>
+              )
+            }
+            return (
+              <a
+                href={asset?.browser_download_url || updateResult.latestRelease.html_url}
+                target="_blank"
+                rel="noreferrer"
+                className={`${primary} inline-flex min-h-8! items-center px-2.5! text-xs`}
+              >
+                Download Update
+              </a>
+            )
+          })()}
+          {isTauriDesktop() && (
+            <button
+              type="button"
+              className={`${button} min-h-8! px-2.5! text-xs text-ice`}
+              disabled={syncingRuntime}
+              onClick={async () => {
+                setSyncingRuntime(true)
+                try {
+                  const synced = await syncRuntimePackages(updateChannel)
+                  notify(
+                    synced.length > 0
+                      ? `Synced ${synced.length} runtime package(s) (${CHANNEL_LABELS[updateChannel]}).`
+                      : `No ${CHANNEL_LABELS[updateChannel]} OTA runtime manifest available yet.`,
+                  )
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : 'Failed to sync runtime packages.')
+                } finally {
+                  setSyncingRuntime(false)
+                }
+              }}
+            >
+              {syncingRuntime ? 'Syncing...' : 'Sync Runtime'}
+            </button>
+          )}
+        </div>
+      </div>
+
       <div className={`${panel} flex shrink-0 flex-wrap items-center gap-1.5 p-2.5`}>
         <label className="relative min-w-[190px] flex-1">
           <Icon
