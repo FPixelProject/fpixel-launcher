@@ -50,6 +50,7 @@ public final class FPixelWorldMapManager {
     private static volatile int revision = 0;
 
     private static boolean prevKeyM = false;
+    private static int suppressOpenUntilTick = 0;
     private static int tickCounter = 0;
 
     private FPixelWorldMapManager() {}
@@ -69,13 +70,25 @@ public final class FPixelWorldMapManager {
         return mc.level.dimension().identifier().toString();
     }
 
+    public static void consumeMKey() {
+        prevKeyM = true;
+        suppressOpenUntilTick = tickCounter + 6;
+    }
+
     public static void onClientTick(Minecraft mc) {
         if (mc == null) {
             return;
         }
         boolean keyM = InputConstants.isKeyDown(InputConstants.KEY_M);
-        if (keyM && !prevKeyM && mc.gui.screen() == null && mc.player != null && mc.level != null) {
-            openMapScreen(mc);
+        if (keyM && !prevKeyM) {
+            if (mc.gui.screen() instanceof FPixelWorldMapScreen screen) {
+                if (!screen.isTypingInForm()) {
+                    consumeMKey();
+                    screen.onClose();
+                }
+            } else if (mc.gui.screen() == null && mc.player != null && mc.level != null && tickCounter >= suppressOpenUntilTick) {
+                openMapScreen(mc);
+            }
         }
         prevKeyM = keyM;
 

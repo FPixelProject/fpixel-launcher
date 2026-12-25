@@ -848,6 +848,15 @@ public class FPixelWorldMapScreen extends Screen {
         return super.mouseScrolled(mx, my, scrollX, scrollY);
     }
 
+    public boolean isTypingInForm() {
+        return formOpen && (
+            (nameBox != null && nameBox.isFocused())
+                || (xBox != null && xBox.isFocused())
+                || (yBox != null && yBox.isFocused())
+                || (zBox != null && zBox.isFocused())
+        );
+    }
+
     @Override
     public boolean keyPressed(KeyEvent event) {
         int key = event.key();
@@ -859,17 +868,13 @@ public class FPixelWorldMapScreen extends Screen {
             onClose();
             return true;
         }
-        boolean typing = formOpen && (
-            (nameBox != null && nameBox.isFocused())
-                || (xBox != null && xBox.isFocused())
-                || (yBox != null && yBox.isFocused())
-                || (zBox != null && zBox.isFocused())
-        );
+        boolean typing = isTypingInForm();
         if (typing && (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER)) {
             saveForm();
             return true;
         }
-        if (!typing && key == InputConstants.KEY_M) {
+        if (!typing && (key == InputConstants.KEY_M || event.keycode() == InputConstants.KEY_M)) {
+            FPixelWorldMapManager.consumeMKey();
             onClose();
             return true;
         }
