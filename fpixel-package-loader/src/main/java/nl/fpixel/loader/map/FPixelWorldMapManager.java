@@ -5,12 +5,16 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -20,10 +24,11 @@ import net.minecraft.world.level.material.MapColor;
 import nl.fpixel.loader.FPixelClientRuntime;
 
 /**
- * Per-world, per-player 3x3 chunk exploration World Map engine (fpixel-world-map).
- * Explores ONLY the 3x3 chunk area around the player as they travel, caches terrain
- * colors + surface heights to disk under:
- *   <gameDirectory>/fpixel-data/<playerId>/<worldKey>/explored-chunks/<dim>/<cx>_<cz>.bin
+ * Xaero-style World Map engine (fpixel-world-map).
+ * Uses real Minecraft 26.3 BiomeColors (grass, foliage, water), transparent water
+ * blended over the real riverbed/ocean floor, continuous 2D directional slope lighting,
+ * and caches explored chunks under:
+ *   <gameDirectory>/fpixel-data/<playerId>/<worldKey>/explored-chunks-v3/<dim>/<cx>_<cz>.bin
  */
 public final class FPixelWorldMapManager {
     public static final int CHUNK_SIZE = 16;
@@ -99,7 +104,7 @@ public final class FPixelWorldMapManager {
         ensureStorageMatches(mc);
 
         if (tickCounter % EXPLORE_INTERVAL_TICKS == 0) {
-            exploreAroundPlayer(mc, 12);
+            exploreAroundPlayer(mc, 16);
         }
         if (tickCounter % SAVE_INTERVAL_TICKS == 0) {
             flushDirtyChunks();
@@ -111,7 +116,7 @@ public final class FPixelWorldMapManager {
             return;
         }
         ensureStorageMatches(mc);
-        exploreAroundPlayer(mc, 48);
+        exploreAroundPlayer(mc, 64);
         mc.gui.setScreen(new FPixelWorldMapScreen());
     }
 
@@ -146,10 +151,50 @@ public final class FPixelWorldMapManager {
         return (int) chunk.heights[lz * 16 + lx];
     }
 
+    public static String getBiomeNameAt(Minecraft mc, int wx, int wz) {
+        if (mc == null || mc.level == null) {
+            return "";
+        }
+        int cx = Math.floorDiv(wx, 16);
+        int cz = Math.floorDiv(wz, 16);
+        LevelChunk chunk = mc.level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
+        if (chunk == null) {
+            return "";
+        }
+        Integer sy = getSurfaceY(wx, wz);
+        int y = sy != null ? sy : (mc.player != null ? (int) Math.floor(mc.player.getY()) : 64);
+        try {
+            Holder<Biome> holder = mc.level.getBiome(new BlockPos(wx, y, wz));
+            var keyOpt = holder.unwrapKey();
+            if (keyOpt.isPresent()) {
+                String path = keyOpt.get().identifier().getPath();
+                return prettifyBiomeId(path);
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static String prettifyBiomeId(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String[] parts = raw.split("_");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i];
+            if (p.isEmpty()) continue;
+            if (i > 0) sb.append(' ');
+            sb.append(Character.toUpperCase(p.charAt(0)));
+            if (p.length() > 1) sb.append(p.substring(1));
+        }
+        return sb.toString();
+    }
+
     private static synchronized void ensureStorageMatches(Minecraft mc) {
         String dim = getCurrentDimensionKey(mc);
         Path worldDir = FPixelClientRuntime.resolveWorldStorageDir(mc);
-        Path targetDir = worldDir.resolve("explored-chunks-v2").resolve(FPixelClientRuntime.sanitizeKey(dim));
+        Path targetDir = worldDir.resolve("explored-chunks-v3").resolve(FPixelClientRuntime.sanitizeKey(dim));
         if (targetDir.equals(activeChunksDir) && dim.equals(activeDimension)) {
             return;
         }
@@ -169,7 +214,7 @@ public final class FPixelWorldMapManager {
         int playerChunkX = Math.floorDiv((int) Math.floor(mc.player.getX()), 16);
         int playerChunkZ = Math.floorDiv((int) Math.floor(mc.player.getZ()), 16);
         int playerY = (int) Math.floor(mc.player.getY());
-        boolean isNether = activeDimension.toLowerCase(java.util.Locale.ROOT).contains("nether");
+        boolean isNether = activeDimension.toLowerCase(Locale.ROOT).contains("nether");
 
         boolean anyChanged = false;
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
@@ -186,43 +231,32 @@ public final class FPixelWorldMapManager {
             }
         }
 
-        // Also map newly loaded chunks radiating outward around the player (budgeted per tick)
+        // Map all newly loaded chunks radiating outward (budgeted per scan for smooth FPS)
         int renderDist = mc.options != null ? mc.options.getEffectiveRenderDistance() : 8;
         int radius = Math.min(12, Math.max(4, renderDist));
         int sampledNew = 0;
         for (int r = 2; r <= radius && sampledNew < maxNewChunksPerScan; r++) {
             for (int dx = -r; dx <= r && sampledNew < maxNewChunksPerScan; dx++) {
-                int[] dzList = (dx == -r || dx == r) ? null : new int[] { -r, r };
-                if (dzList == null) {
+                if (dx == -r || dx == r) {
                     for (int dz = -r; dz <= r && sampledNew < maxNewChunksPerScan; dz++) {
                         int cx = playerChunkX + dx;
                         int cz = playerChunkZ + dz;
-                        if (explored.containsKey(chunkKey(cx, cz))) {
-                            continue;
-                        }
+                        if (explored.containsKey(chunkKey(cx, cz))) continue;
                         LevelChunk chunk = level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
                         if (chunk != null) {
-                            if (sampleChunk(level, chunk, cx, cz, playerY, isNether, pos)) {
-                                anyChanged = true;
-                            }
+                            if (sampleChunk(level, chunk, cx, cz, playerY, isNether, pos)) anyChanged = true;
                             sampledNew++;
                         }
                     }
                 } else {
-                    for (int dz : dzList) {
-                        if (sampledNew >= maxNewChunksPerScan) {
-                            break;
-                        }
+                    for (int dz : new int[] { -r, r }) {
+                        if (sampledNew >= maxNewChunksPerScan) break;
                         int cx = playerChunkX + dx;
                         int cz = playerChunkZ + dz;
-                        if (explored.containsKey(chunkKey(cx, cz))) {
-                            continue;
-                        }
+                        if (explored.containsKey(chunkKey(cx, cz))) continue;
                         LevelChunk chunk = level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
                         if (chunk != null) {
-                            if (sampleChunk(level, chunk, cx, cz, playerY, isNether, pos)) {
-                                anyChanged = true;
-                            }
+                            if (sampleChunk(level, chunk, cx, cz, playerY, isNether, pos)) anyChanged = true;
                             sampledNew++;
                         }
                     }
@@ -257,7 +291,7 @@ public final class FPixelWorldMapManager {
         short[] prevHeights = ec.heights.clone();
         BlockState[] states = new BlockState[256];
 
-        // Pass 1: collect surface heights and block states for smooth 2D directional shading
+        // Pass 1: collect surface heights and states
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int wx = baseX + lx;
@@ -266,16 +300,14 @@ public final class FPixelWorldMapManager {
                 pos.set(wx, surfaceY, wz);
                 int idx = lz * 16 + lx;
                 states[idx] = level.getBlockState(pos);
-                short sy = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, surfaceY));
-                ec.heights[idx] = sy;
+                ec.heights[idx] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, surfaceY));
             }
         }
 
-        // Cross-chunk neighbor caches for seamless borders
         ExploredChunk northChunk = explored.get(chunkKey(cx, cz - 1));
         ExploredChunk westChunk = explored.get(chunkKey(cx - 1, cz));
 
-        // Pass 2: Xaero-style continuous topographic slope shading & smooth water depth gradient
+        // Pass 2: real biome-tinted colors + transparent water + Xaero 2D slope lighting
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
                 int idx = lz * 16 + lx;
@@ -284,7 +316,6 @@ public final class FPixelWorldMapManager {
                 int surfaceY = ec.heights[idx];
                 BlockState state = states[idx];
                 pos.set(wx, surfaceY, wz);
-                MapColor mapColor = state.getMapColor(level, pos);
 
                 int northY = lz > 0
                     ? ec.heights[(lz - 1) * 16 + lx]
@@ -294,50 +325,43 @@ public final class FPixelWorldMapManager {
                     : (westChunk != null ? westChunk.heights[lz * 16 + 15] : surfaceY);
 
                 int argb;
-                if (mapColor == null || mapColor.col == 0) {
-                    argb = 0xFF0E131D;
-                } else if (state.is(Blocks.WATER)) {
-                    int depth = computeWaterDepth(level, wx, surfaceY, wz, pos);
-                    float t = Math.min(1.0f, depth / 14.0f);
-                    // Smooth shallow-to-deep blue gradient (#3574B8 -> #183A72)
-                    int r = Math.round(0x35 + (0x18 - 0x35) * t);
-                    int g = Math.round(0x74 + (0x3A - 0x74) * t);
-                    int b = Math.round(0xB8 + (0x72 - 0xB8) * t);
-                    // Subtle shoreline brighten next to higher land
-                    if (northY > surfaceY || westY > surfaceY) {
-                        r = Math.min(255, r + 14);
-                        g = Math.min(255, g + 16);
-                        b = Math.min(255, b + 12);
-                    }
-                    argb = 0xFF000000 | (r << 16) | (g << 8) | b;
+                if (state.is(Blocks.WATER)) {
+                    argb = computeTransparentWaterColor(level, wx, surfaceY, wz, northY, westY, pos);
                 } else {
-                    int base = mapColor.col;
-                    float r = ((base >>> 16) & 0xFF);
-                    float g = ((base >>> 8) & 0xFF);
-                    float b = (base & 0xFF);
+                    int baseRgb = resolveBlockRgb(level, state, pos);
+                    if (baseRgb < 0) {
+                        argb = 0xFF0A0C10;
+                    } else {
+                        float r = (baseRgb >>> 16) & 0xFF;
+                        float g = (baseRgb >>> 8) & 0xFF;
+                        float b = baseRgb & 0xFF;
 
-                    // Dark-mode natural exposure balance + richer canopy contrast for leaves
-                    String descId = state.getBlock().getDescriptionId();
-                    float exposure = descId != null && descId.contains("leaves") ? 0.84f : 0.90f;
+                        // Xaero-style directional 2D slope shading
+                        float dhN = surfaceY - northY;
+                        float dhW = surfaceY - westY;
+                        float slope = Math.max(-5.0f, Math.min(5.0f, dhN * 0.60f + dhW * 0.40f));
+                        float shade = 1.0f + slope * 0.062f;
 
-                    // Continuous 2D directional slope lighting
-                    float dhN = surfaceY - northY;
-                    float dhW = surfaceY - westY;
-                    float slope = Math.max(-5.0f, Math.min(5.0f, dhN * 0.65f + dhW * 0.35f));
-                    float shade = 1.0f + slope * 0.055f;
+                        // Crisp cliff contour darkening for steep height changes
+                        if (Math.abs(dhN) >= 3.0f || Math.abs(dhW) >= 3.0f) {
+                            shade *= 0.85f;
+                        }
 
-                    // Crisp cliff contour darkening for steep height drops
-                    if (Math.abs(dhN) >= 3.0f || Math.abs(dhW) >= 3.0f) {
-                        shade *= 0.84f;
+                        // Subtle natural elevation contrast
+                        shade *= (0.95f + Math.max(-0.08f, Math.min(0.10f, (surfaceY - 64) * 0.0018f)));
+
+                        // Slight leaf canopy micro-variation so forests look lush and organic
+                        String desc = state.getBlock().getDescriptionId();
+                        if (desc != null && desc.contains("leaves")) {
+                            int hash = ((wx * 734287) ^ (wz * 912271)) & 7;
+                            shade *= (0.94f + hash * 0.014f);
+                        }
+
+                        argb = 0xFF000000
+                            | (clampByte(Math.round(r * shade)) << 16)
+                            | (clampByte(Math.round(g * shade)) << 8)
+                            | clampByte(Math.round(b * shade));
                     }
-
-                    // Gentle checkerboard-free micro-depth modulation on elevation
-                    shade *= (0.94f + Math.max(-0.08f, Math.min(0.10f, (surfaceY - 64) * 0.0018f)));
-
-                    int ri = clampByte(Math.round(r * exposure * shade));
-                    int gi = clampByte(Math.round(g * exposure * shade));
-                    int bi = clampByte(Math.round(b * exposure * shade));
-                    argb = 0xFF000000 | (ri << 16) | (gi << 8) | bi;
                 }
 
                 if (ec.argb[idx] != argb || prevHeights[idx] != ec.heights[idx]) {
@@ -350,6 +374,112 @@ public final class FPixelWorldMapManager {
             ec.dirty = true;
         }
         return chunkChanged;
+    }
+
+    private static int computeTransparentWaterColor(
+        ClientLevel level,
+        int wx,
+        int surfaceY,
+        int wz,
+        int northY,
+        int westY,
+        BlockPos.MutableBlockPos pos
+    ) {
+        int waterCol;
+        try {
+            waterCol = BiomeColors.getAverageWaterColor(level, pos) & 0xFFFFFF;
+        } catch (Throwable ignored) {
+            waterCol = 0x3F76E4;
+        }
+        int wr = (waterCol >>> 16) & 0xFF;
+        int wg = (waterCol >>> 8) & 0xFF;
+        int wb = waterCol & 0xFF;
+
+        int depth = 0;
+        int floorRgb = 0x26384F;
+        for (int y = surfaceY - 1; y >= Math.max(-64, surfaceY - 14); y--) {
+            pos.set(wx, y, wz);
+            BlockState below = level.getBlockState(pos);
+            if (below.is(Blocks.WATER)) {
+                depth++;
+            } else {
+                int resolved = resolveBlockRgb(level, below, pos);
+                if (resolved >= 0) {
+                    floorRgb = resolved;
+                }
+                break;
+            }
+        }
+
+        int fr = (floorRgb >>> 16) & 0xFF;
+        int fg = (floorRgb >>> 8) & 0xFF;
+        int fb = floorRgb & 0xFF;
+
+        float alpha = Math.max(0.45f, Math.min(0.92f, 0.45f + depth * 0.042f));
+        float depthShade = Math.max(0.54f, 1.0f - depth * 0.032f);
+
+        int r = clampByte(Math.round((fr * (1.0f - alpha) + wr * alpha) * depthShade));
+        int g = clampByte(Math.round((fg * (1.0f - alpha) + wg * alpha) * depthShade));
+        int b = clampByte(Math.round((fb * (1.0f - alpha) + wb * alpha) * depthShade));
+
+        // Subtle shoreline highlight adjacent to higher land
+        if (northY > surfaceY || westY > surfaceY) {
+            r = Math.min(255, r + 14);
+            g = Math.min(255, g + 16);
+            b = Math.min(255, b + 14);
+        }
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+
+    private static int resolveBlockRgb(ClientLevel level, BlockState state, BlockPos pos) {
+        String id = state.getBlock().getDescriptionId();
+        if (id != null) {
+            String lower = id.toLowerCase(Locale.ROOT);
+            // Real biome-tinted grass & turf
+            if (lower.endsWith("grass_block") || lower.endsWith("short_grass") || lower.endsWith("tall_grass")
+                || lower.endsWith("fern") || lower.endsWith("sugar_cane")) {
+                try {
+                    return scaleRgb(BiomeColors.getAverageGrassColor(level, pos) & 0xFFFFFF, 0.90f);
+                } catch (Throwable ignored) {
+                    return 0x5E9E44;
+                }
+            }
+            // Lush tree canopies with species distinction
+            if (lower.contains("leaves")) {
+                if (lower.contains("cherry")) return 0xE29FB8;
+                if (lower.contains("spruce")) return 0x426345;
+                if (lower.contains("birch")) return 0x678E50;
+                if (lower.contains("azalea")) return 0x5D8442;
+                try {
+                    return scaleRgb(BiomeColors.getAverageFoliageColor(level, pos) & 0xFFFFFF, 0.80f);
+                } catch (Throwable ignored) {
+                    return 0x467936;
+                }
+            }
+            if (lower.endsWith("dirt_path")) return 0x9C844F;
+            if (lower.endsWith("coarse_dirt")) return 0x7A583B;
+            if (lower.endsWith("red_sand")) return 0xB8662E;
+            if (lower.endsWith("sand") || lower.endsWith("sandstone")) return 0xD3C698;
+            if (lower.endsWith("gravel")) return 0x827F7E;
+            if (lower.endsWith("snow") || lower.endsWith("snow_block")) return 0xE3E8EC;
+            if (lower.contains("ice")) return 0x92BAEC;
+            if (lower.contains("deepslate")) return 0x4C4F56;
+            if (lower.endsWith("stone") || lower.endsWith("andesite") || lower.endsWith("cobblestone")) return 0x7D7F82;
+            if (lower.contains("podzol")) return 0x6B4B2A;
+            if (lower.contains("mud")) return 0x3D3A3C;
+        }
+        MapColor mapColor = state.getMapColor(level, pos);
+        if (mapColor == null || mapColor.col == 0) {
+            return -1;
+        }
+        return scaleRgb(mapColor.col & 0xFFFFFF, 0.94f);
+    }
+
+    private static int scaleRgb(int rgb, float mult) {
+        int r = clampByte(Math.round(((rgb >>> 16) & 0xFF) * mult));
+        int g = clampByte(Math.round(((rgb >>> 8) & 0xFF) * mult));
+        int b = clampByte(Math.round((rgb & 0xFF) * mult));
+        return (r << 16) | (g << 8) | b;
     }
 
     private static int clampByte(int v) {
@@ -377,19 +507,6 @@ public final class FPixelWorldMapManager {
         }
         int y = level.getHeight(Heightmap.Types.WORLD_SURFACE, wx, wz) - 1;
         return Math.max(-64, Math.min(319, y));
-    }
-
-    private static int computeWaterDepth(ClientLevel level, int wx, int surfaceY, int wz, BlockPos.MutableBlockPos pos) {
-        int depth = 0;
-        for (int y = surfaceY - 1; y >= Math.max(-64, surfaceY - 12); y--) {
-            pos.set(wx, y, wz);
-            if (level.getBlockState(pos).is(Blocks.WATER)) {
-                depth++;
-            } else {
-                break;
-            }
-        }
-        return depth;
     }
 
     public static synchronized void flushDirtyChunks() {

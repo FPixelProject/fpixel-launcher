@@ -47,7 +47,9 @@ public final class FPixelControllerManager {
     private static boolean prevRb = false;
     private static boolean prevRt = false;
     private static boolean prevLt = false;
+    private static boolean prevL3 = false;
     private static boolean prevR3 = false;
+    private static long lastMapZoomNanos = 0L;
     private static boolean prevDpadUp = false;
     private static boolean prevDpadDown = false;
     private static boolean prevDpadLeft = false;
@@ -189,7 +191,39 @@ public final class FPixelControllerManager {
             FPixelClientRuntime.setInputMode(detectedFamily);
         }
 
-        if (mc.gui.screen() != null) {
+        if (mc.gui.screen() instanceof nl.fpixel.loader.map.FPixelWorldMapScreen mapScreen) {
+            releaseMovementIfOwned(mc.options);
+            prevMenuLeftDown = false;
+            prevMenuRightDown = false;
+            prevMenuShiftLeftDown = false;
+
+            if (south && !prevSouth) mapScreen.controllerActionA();
+            if (west && !prevWest) mapScreen.controllerSecondaryX();
+            if (north && !prevNorth) mapScreen.controllerToggleDrawer();
+            if (lb && !prevLb) {
+                if (mapScreen.isModalOrDrawerOpen()) {
+                    mapScreen.controllerDeleteSelected();
+                } else {
+                    mapScreen.controllerZoomStep(-1);
+                }
+            }
+            if (rb && !prevRb) {
+                if (mapScreen.isModalOrDrawerOpen()) {
+                    mapScreen.controllerEditSelected();
+                } else {
+                    mapScreen.controllerZoomStep(1);
+                }
+            }
+            if ((l3 && !prevL3) || (r3 && !prevR3)) mapScreen.controllerCenterOnPlayer();
+            if (dpadUp && !prevDpadUp) mapScreen.controllerStepFocus(-1);
+            if (dpadDown && !prevDpadDown) mapScreen.controllerStepFocus(1);
+            if ((east && !prevEast) || (dpadLeft && !prevDpadLeft) || (back && !prevBack)) {
+                mapScreen.controllerBack();
+            }
+            if (start && !prevStart) {
+                mapScreen.onClose();
+            }
+        } else if (mc.gui.screen() != null) {
             releaseMovementIfOwned(mc.options);
             long win = mc.getWindow().handle();
 
@@ -327,6 +361,7 @@ public final class FPixelControllerManager {
         prevRb = rb;
         prevRt = rtHeld;
         prevLt = ltHeld;
+        prevL3 = l3;
         prevR3 = r3;
         prevDpadUp = dpadUp;
         prevDpadDown = dpadDown;
@@ -354,7 +389,19 @@ public final class FPixelControllerManager {
         }
         SDLGamepad.SDL_UpdateGamepads();
 
-        if (mc.gui.screen() != null) {
+        if (mc.gui.screen() instanceof nl.fpixel.loader.map.FPixelWorldMapScreen mapScreen && !mapScreen.isModalOrDrawerOpen()) {
+            float lx = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFTX);
+            float ly = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFTY);
+            if (Math.abs(lx) > MOVE_DEADZONE || Math.abs(ly) > MOVE_DEADZONE) {
+                mapScreen.controllerPan(applyCurve(lx, MOVE_DEADZONE), applyCurve(ly, MOVE_DEADZONE), dt);
+                FPixelClientRuntime.setInputMode(detectedFamily);
+            }
+            float ry = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_RIGHTY);
+            if (Math.abs(ry) > 0.65f && now - lastMapZoomNanos > 220_000_000L) {
+                mapScreen.controllerZoomStep(ry < 0 ? 1 : -1);
+                lastMapZoomNanos = now;
+            }
+        } else if (mc.gui.screen() != null) {
             float lx = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFTX);
             float ly = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFTY);
             if (Math.abs(lx) > MOVE_DEADZONE || Math.abs(ly) > MOVE_DEADZONE) {
