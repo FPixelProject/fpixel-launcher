@@ -3,8 +3,10 @@ package nl.fpixel.loader.map;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.NativeImage;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -32,7 +34,6 @@ import nl.fpixel.loader.waypoints.FPixelWaypointManager.Waypoint;
  *   D-Pad Up/Down moves selection inside drawer/modal, X shares or cycles color, B backs out.
  */
 public class FPixelWorldMapScreen extends Screen {
-    private static final Identifier MAP_TEX_ID = Identifier.fromNamespaceAndPath("fpixel", "gui/world_map");
     private static final double[] ZOOM_LEVELS = { 0.5, 1.0, 2.0, 3.0, 4.0 };
     private static final int DRAWER_W = 224;
     private static final int MODAL_W = 232;
@@ -80,14 +81,24 @@ public class FPixelWorldMapScreen extends Screen {
     private EditBox zBox;
     private EditBox hexBox;
 
-    // Reusable map texture buffer
-    private DynamicTexture mapTexture;
-    private int texW = 0;
-    private int texH = 0;
-    private int lastUploadedRev = -1;
-    private double lastUploadedCenterX = Double.NaN;
-    private double lastUploadedCenterZ = Double.NaN;
-    private int lastUploadedZoom = -1;
+    // GPU Region-Tile cache (256x256 blocks per tile, uploaded only when a chunk changes)
+    private static final class RegionTile {
+        final DynamicTexture texture;
+        final Identifier texId;
+        int uploadedRev = -1;
+
+        RegionTile(DynamicTexture texture, Identifier texId) {
+            this.texture = texture;
+            this.texId = texId;
+        }
+    }
+    private final Map<Long, RegionTile> regionTiles = new HashMap<>();
+
+    // Track last pointer position to switch dynamically between Keyboard & Mouse and Controller
+    private int lastMouseX = Integer.MIN_VALUE;
+    private int lastMouseY = Integer.MIN_VALUE;
+
+    private record HintItem(String key, String label) {}
 
     private int modalX, modalY;
 
@@ -503,6 +514,15 @@ public class FPixelWorldMapScreen extends Screen {
         baseClickRects.clear();
         modalClickRects.clear();
 
+        // Detect real mouse movement to switch hints to Keyboard & Mouse immediately
+        if (lastMouseX != Integer.MIN_VALUE) {
+            if (Math.abs(mouseX - lastMouseX) + Math.abs(mouseY - lastMouseY) > 4) {
+                FPixelClientRuntime.setInputMode("Keyboard & Mouse");
+            }
+        }
+        lastMouseX = mouseX;
+        lastMouseY = mouseY;
+
         Minecraft mc = Minecraft.getInstance();
         Font font = this.font;
         boolean ctrl = isControllerActive();
@@ -510,7 +530,7 @@ public class FPixelWorldMapScreen extends Screen {
         int effMouseX = formOpen ? -9999 : mouseX;
         int effMouseY = formOpen ? -9999 : mouseY;
 
-        // 1. Edge-to-edge Xaero-style terrain canvas over pure black void
+        // 1. Edge-to-edge Xaero-style terrain canvas over pure black void (GPU region tiles)
         renderMapCanvas(gui, font, mc, effMouseX, effMouseY, ctrl);
 
         // 2. Minimal floating top HUD pills (zoom + Waypoints | X Y Z + Biome | Compass + Close)
@@ -519,19 +539,19 @@ public class FPixelWorldMapScreen extends Screen {
         // 3. Floating bottom-right Center / + / - controls
         renderFloatingZoomButtons(gui, font, effMouseX, effMouseY);
 
-        // 4. Floating bottom-center control hint pill
-        renderBottomHintPill(gui, font, ctrl);
-
-        // 5. Floating Left Waypoints Drawer with darkened map backdrop & soft drop shadow
+        // 4. Floating Left Waypoints Drawer with darkened map backdrop & soft drop shadow
         if (sidebarOpen) {
             gui.fill(0, 0, this.width, this.height, 0x72000000);
             renderSidebarDrawer(gui, font, mc, effMouseX, effMouseY, ctrl);
         }
 
-        // 6. Standalone centered Create / Edit Waypoint modal overlay
+        // 5. Standalone centered Create / Edit Waypoint modal overlay
         if (formOpen) {
             renderWaypointModalOverlay(gui, font, mouseX, mouseY, ctrl);
         }
+
+        // 6. Floating bottom-center device-aware keycap control bar (rendered above backdrop)
+        renderBottomHintPill(gui, font, ctrl);
 
         super.extractRenderState(gui, mouseX, mouseY, partialTick);
     }
@@ -576,19 +596,40 @@ public class FPixelWorldMapScreen extends Screen {
             }
         }
 
-        // Top-Right: Close + minimal Compass Rose (N / E / S / W)
+        // Top-Right: Close + live rotating Compass Rose (N / E / S / W)
         drawPillButton(gui, font, baseClickRects, this.width - 28, 10, 18, 18, "×", COL_RED, mouseX, mouseY, this::onClose);
 
-        int compCx = this.width - 26;
-        int compCy = 52;
-        gui.fill(compCx - 16, compCy - 16, compCx + 16, compCy + 16, COL_PILL_BG);
-        FPixelContainerScreen.drawOutline(gui, compCx - 16, compCy - 16, 32, 32, COL_PILL_BORDER);
-        gui.text(font, "N", compCx - 2, compCy - 14, COL_ICE, false);
-        gui.text(font, "S", compCx - 2, compCy + 7, COL_MUTED, false);
-        gui.text(font, "W", compCx - 13, compCy - 3, COL_MUTED, false);
-        gui.text(font, "E", compCx + 8, compCy - 3, COL_MUTED, false);
-        gui.fill(compCx, compCy - 4, compCx + 1, compCy + 5, COL_ICE);
-        gui.fill(compCx - 4, compCy, compCx + 5, compCy + 1, 0x88FFFFFF);
+        int compCx = this.width - 28;
+        int compCy = 54;
+        double dirX = 0.0;
+        double dirY = -1.0; // default North
+        if (mc.player != null) {
+            double yawRad = Math.toRadians(mc.player.getYRot());
+            dirX = -Math.sin(yawRad);
+            dirY = Math.cos(yawRad);
+        }
+        // Highlight cardinal direction closest to player facing vector
+        int nCol = (dirY <= -0.5) ? COL_ICE : COL_MUTED;
+        int sCol = (dirY >= 0.5) ? COL_ICE : COL_MUTED;
+        int wCol = (dirX <= -0.5) ? COL_ICE : COL_MUTED;
+        int eCol = (dirX >= 0.5) ? COL_ICE : COL_MUTED;
+
+        gui.fill(compCx - 18, compCy - 18, compCx + 18, compCy + 18, COL_PILL_BG);
+        FPixelContainerScreen.drawOutline(gui, compCx - 18, compCy - 18, 36, 36, COL_PILL_BORDER);
+        gui.text(font, "N", compCx - 2, compCy - 16, nCol, false);
+        gui.text(font, "S", compCx - 2, compCy + 9, sCol, false);
+        gui.text(font, "W", compCx - 15, compCy - 3, wCol, false);
+        gui.text(font, "E", compCx + 10, compCy - 3, eCol, false);
+
+        // Rotating compass needle pointing where the player is looking
+        int tipX = compCx + (int) Math.round(dirX * 8.0);
+        int tipY = compCy + (int) Math.round(dirY * 8.0);
+        int tailX = compCx - (int) Math.round(dirX * 4.5);
+        int tailY = compCy - (int) Math.round(dirY * 4.5);
+        drawLine(gui, tailX, tailY, compCx, compCy, 0xFF5D6B82, 1);
+        drawLine(gui, compCx, compCy, tipX, tipY, COL_ICE, 1);
+        gui.fill(tipX - 1, tipY - 1, tipX + 1, tipY + 1, 0xFFFF5E6C);
+        gui.fill(compCx - 1, compCy - 1, compCx + 1, compCy + 1, COL_TEXT);
     }
 
     private void renderFloatingZoomButtons(GuiGraphicsExtractor gui, Font font, int mouseX, int mouseY) {
@@ -629,19 +670,111 @@ public class FPixelWorldMapScreen extends Screen {
 
     private void renderBottomHintPill(GuiGraphicsExtractor gui, Font font, boolean ctrl) {
         String notice = FPixelWaypointManager.getLastNotice();
-        String text = !notice.isEmpty()
-            ? notice
-            : (ctrl
-                ? "LS Pan  •  RS / LB-RB Zoom  •  A New Waypoint  •  Y Waypoints  •  L3 Center  •  B Close"
-                : "Drag: Pan  •  Right-Click: New Waypoint  •  Scroll: Zoom  •  M / Esc: Close");
-        int maxW = Math.max(80, this.width - 96);
-        String clamped = clampText(font, text, maxW);
-        int pw = font.width(clamped) + 16;
-        int px = (this.width - pw) / 2;
         int py = this.height - 24;
-        gui.fill(px, py, px + pw, py + 16, COL_PILL_BG);
-        FPixelContainerScreen.drawOutline(gui, px, py, pw, 16, notice.isEmpty() ? COL_PILL_BORDER : COL_GREEN);
-        gui.text(font, clamped, px + 8, py + 4, notice.isEmpty() ? COL_MUTED : COL_GREEN, false);
+        if (!notice.isEmpty()) {
+            int maxW = Math.max(80, this.width - 96);
+            String clamped = clampText(font, notice, maxW);
+            int pw = font.width(clamped) + 16;
+            int px = (this.width - pw) / 2;
+            gui.fill(px, py, px + pw, py + 17, COL_PILL_BG);
+            FPixelContainerScreen.drawOutline(gui, px, py, pw, 17, COL_GREEN);
+            gui.text(font, clamped, px + 8, py + 5, COL_GREEN, false);
+            return;
+        }
+
+        List<HintItem> items = buildContextHints(ctrl);
+        int maxBarW = Math.max(120, this.width - 96);
+        int padX = 8;
+        int gap = 10;
+
+        List<HintItem> visible = new ArrayList<>();
+        int totalContentW = 0;
+        for (HintItem item : items) {
+            int itemW = font.width(item.key()) + 8 + 3 + font.width(item.label());
+            int needed = visible.isEmpty() ? itemW : (totalContentW + gap + itemW);
+            if (needed + padX * 2 <= maxBarW || visible.isEmpty()) {
+                visible.add(item);
+                totalContentW = needed;
+            } else {
+                break;
+            }
+        }
+
+        int barW = totalContentW + padX * 2;
+        int barX = (this.width - barW) / 2;
+        gui.fill(barX, py, barX + barW, py + 18, 0xCC090B10);
+        FPixelContainerScreen.drawOutline(gui, barX, py, barW, 18, COL_PILL_BORDER);
+
+        int curX = barX + padX;
+        for (HintItem item : visible) {
+            int keyW = font.width(item.key()) + 8;
+            // Bordered keycap chip
+            gui.fill(curX, py + 3, curX + keyW, py + 15, 0xFF1A2434);
+            FPixelContainerScreen.drawOutline(gui, curX, py + 3, keyW, 12, COL_ICE);
+            gui.text(font, item.key(), curX + 4, py + 5, COL_ICE, false);
+            curX += keyW + 3;
+            gui.text(font, item.label(), curX, py + 5, COL_TEXT, false);
+            curX += font.width(item.label()) + gap;
+        }
+    }
+
+    private List<HintItem> buildContextHints(boolean ctrl) {
+        if (ctrl) {
+            boolean ps = isPlayStationController();
+            String btnA = ps ? "X" : "A";
+            String btnB = ps ? "O" : "B";
+            String btnX = ps ? "Sq" : "X";
+            String btnY = ps ? "Tri" : "Y";
+            String btnLb = ps ? "L1" : "LB";
+            String btnRb = ps ? "R1" : "RB";
+            if (formOpen) {
+                return List.of(
+                    new HintItem("D-Pad", "Focus"),
+                    new HintItem(btnA, "Confirm"),
+                    new HintItem(btnX, "Color"),
+                    new HintItem(btnB, "Cancel")
+                );
+            }
+            if (sidebarOpen) {
+                return List.of(
+                    new HintItem("D-Pad", "Select"),
+                    new HintItem(btnA, "Jump"),
+                    new HintItem(btnX, "Share"),
+                    new HintItem(btnRb, "Edit"),
+                    new HintItem(btnLb, "Del"),
+                    new HintItem(btnB, "Back")
+                );
+            }
+            return List.of(
+                new HintItem("LS", "Pan"),
+                new HintItem(btnLb + "/" + btnRb, "Zoom"),
+                new HintItem(btnA, "Waypoint"),
+                new HintItem(btnY, "List"),
+                new HintItem("L3", "Center"),
+                new HintItem(btnB, "Close")
+            );
+        }
+
+        if (formOpen) {
+            return List.of(
+                new HintItem("Enter", "Save"),
+                new HintItem("Esc", "Cancel")
+            );
+        }
+        if (sidebarOpen) {
+            return List.of(
+                new HintItem("Click", "Jump"),
+                new HintItem("Scroll", "List"),
+                new HintItem("Esc", "Back"),
+                new HintItem("M", "Close")
+            );
+        }
+        return List.of(
+            new HintItem("Drag", "Pan"),
+            new HintItem("RMB", "Waypoint"),
+            new HintItem("Scroll", "Zoom"),
+            new HintItem("M", "Close")
+        );
     }
 
     private void renderSidebarDrawer(GuiGraphicsExtractor gui, Font font, Minecraft mc, int mouseX, int mouseY, boolean ctrl) {
@@ -824,35 +957,63 @@ public class FPixelWorldMapScreen extends Screen {
 
     private void renderMapCanvas(GuiGraphicsExtractor gui, Font font, Minecraft mc, int mouseX, int mouseY, boolean ctrl) {
         double z = zoom();
-        int rev = FPixelWorldMapManager.getRevision();
+        int minWx = screenToWorldX(0);
+        int maxWx = screenToWorldX(this.width);
+        int minWz = screenToWorldZ(0);
+        int maxWz = screenToWorldZ(this.height);
 
-        boolean needsUpload = mapTexture == null
-            || texW != this.width
-            || texH != this.height
-            || lastUploadedRev != rev
-            || lastUploadedZoom != zoomIndex
-            || Math.abs(lastUploadedCenterX - viewCenterX) > 0.01
-            || Math.abs(lastUploadedCenterZ - viewCenterZ) > 0.01;
+        int regBlocks = FPixelWorldMapManager.REGION_BLOCKS;
+        int minRx = Math.floorDiv(minWx, regBlocks);
+        int maxRx = Math.floorDiv(maxWx, regBlocks);
+        int minRz = Math.floorDiv(minWz, regBlocks);
+        int maxRz = Math.floorDiv(maxWz, regBlocks);
 
-        if (needsUpload) {
-            rebuildMapTexture(this.width, this.height, z, rev);
-        }
+        // GPU-cached 256x256 region tiles: zero CPU pixel loops while panning or zooming
+        for (int rz = minRz; rz <= maxRz; rz++) {
+            for (int rx = minRx; rx <= maxRx; rx++) {
+                int rev = FPixelWorldMapManager.getRegionRevision(rx, rz);
+                if (rev == 0) continue;
 
-        if (mapTexture != null) {
-            gui.blit(
-                RenderPipelines.GUI_TEXTURED,
-                MAP_TEX_ID,
-                0,
-                0,
-                0.0f,
-                0.0f,
-                this.width,
-                this.height,
-                this.width,
-                this.height,
-                this.width,
-                this.height
-            );
+                long rKey = FPixelWorldMapManager.regionKey(rx, rz);
+                RegionTile tile = regionTiles.get(rKey);
+                if (tile == null) {
+                    String rxTag = rx < 0 ? ("m" + (-rx)) : Integer.toString(rx);
+                    String rzTag = rz < 0 ? ("m" + (-rz)) : Integer.toString(rz);
+                    Identifier texId = Identifier.fromNamespaceAndPath("fpixel", "worldmap_r_" + rxTag + "_" + rzTag);
+                    NativeImage img = new NativeImage(regBlocks, regBlocks, true);
+                    DynamicTexture tex = new DynamicTexture(() -> texId.toString(), img);
+                    mc.getTextureManager().register(texId, tex);
+                    tile = new RegionTile(tex, texId);
+                    regionTiles.put(rKey, tile);
+                }
+
+                if (tile.uploadedRev != rev) {
+                    uploadRegionTile(tile, rx, rz, rev);
+                }
+
+                int sx0 = worldToScreenX(rx * (double) regBlocks);
+                int sz0 = worldToScreenZ(rz * (double) regBlocks);
+                int sx1 = worldToScreenX((rx + 1) * (double) regBlocks);
+                int sz1 = worldToScreenZ((rz + 1) * (double) regBlocks);
+                int dw = sx1 - sx0;
+                int dh = sz1 - sz0;
+                if (dw > 0 && dh > 0) {
+                    gui.blit(
+                        RenderPipelines.GUI_TEXTURED,
+                        tile.texId,
+                        sx0,
+                        sz0,
+                        0.0f,
+                        0.0f,
+                        dw,
+                        dh,
+                        regBlocks,
+                        regBlocks,
+                        regBlocks,
+                        regBlocks
+                    );
+                }
+            }
         }
 
         // Waypoints for current dimension (Xaero-style initials badge + name pill)
@@ -888,16 +1049,30 @@ public class FPixelWorldMapScreen extends Screen {
             }
         }
 
-        // Player arrow marker
+        // Directional player marker with live facing arrow
         if (mc.player != null) {
             int px = worldToScreenX(mc.player.getX());
             int pz = worldToScreenZ(mc.player.getZ());
-            double yawRad = Math.toRadians(mc.player.getYRot() + 90.0);
-            int tipX = px + (int) Math.round(Math.cos(yawRad) * 8);
-            int tipZ = pz + (int) Math.round(Math.sin(yawRad) * 8);
+            double yawRad = Math.toRadians(mc.player.getYRot());
+            double dirX = -Math.sin(yawRad);
+            double dirZ = Math.cos(yawRad);
+            int tipX = px + (int) Math.round(dirX * 10.0);
+            int tipZ = pz + (int) Math.round(dirZ * 10.0);
+            double perpX = -dirZ;
+            double perpZ = dirX;
+            int wing1X = px + (int) Math.round(dirX * 3.0 + perpX * 4.0);
+            int wing1Z = pz + (int) Math.round(dirZ * 3.0 + perpZ * 4.0);
+            int wing2X = px + (int) Math.round(dirX * 3.0 - perpX * 4.0);
+            int wing2Z = pz + (int) Math.round(dirZ * 3.0 - perpZ * 4.0);
+            drawLine(gui, px, pz, tipX, tipZ, 0xFF000000, 3);
+            drawLine(gui, wing1X, wing1Z, tipX, tipZ, 0xFF000000, 2);
+            drawLine(gui, wing2X, wing2Z, tipX, tipZ, 0xFF000000, 2);
+            drawLine(gui, wing1X, wing1Z, tipX, tipZ, COL_TEXT, 1);
+            drawLine(gui, wing2X, wing2Z, tipX, tipZ, COL_TEXT, 1);
+            drawLine(gui, px, pz, tipX, tipZ, COL_TEXT, 1);
             gui.fill(px - 4, pz - 4, px + 4, pz + 4, 0xFF000000);
             gui.fill(px - 3, pz - 3, px + 3, pz + 3, COL_ICE);
-            gui.fill(tipX - 2, tipZ - 2, tipX + 2, tipZ + 2, 0xFFFFFFFF);
+            gui.fill(tipX - 1, tipZ - 1, tipX + 1, tipZ + 1, 0xFFFF5E6C);
         }
 
         // Crisp center crosshair reticle for controller users (or faint cursor crosshair for mouse)
@@ -914,83 +1089,62 @@ public class FPixelWorldMapScreen extends Screen {
         }
     }
 
-    private void rebuildMapTexture(int w, int h, double z, int rev) {
-        if (mapTexture == null || texW != w || texH != h) {
-            if (mapTexture != null) mapTexture.close();
-            NativeImage img = new NativeImage(w, h, false);
-            mapTexture = new DynamicTexture(() -> MAP_TEX_ID.toString(), img);
-            Minecraft.getInstance().getTextureManager().register(MAP_TEX_ID, mapTexture);
-            texW = w;
-            texH = h;
-        }
-        NativeImage pixels = mapTexture.getPixels();
+    private void uploadRegionTile(RegionTile tile, int rx, int rz, int rev) {
+        NativeImage pixels = tile.texture.getPixels();
         if (pixels == null) return;
+        int regChunks = FPixelWorldMapManager.REGION_CHUNKS;
+        int chunkSize = FPixelWorldMapManager.CHUNK_SIZE;
+        int baseCx = rx * regChunks;
+        int baseCz = rz * regChunks;
 
-        double originWorldX = viewCenterX - (w / 2.0) / z;
-        double originWorldZ = viewCenterZ - (h / 2.0) / z;
-
-        for (int py = 0; py < h; py++) {
-            double wzF = originWorldZ + (py + 0.5) / z;
-            int wz = (int) Math.floor(wzF);
-            for (int px = 0; px < w; px++) {
-                double wxF = originWorldX + (px + 0.5) / z;
-                int wx = (int) Math.floor(wxF);
-
-                int centerCol = sampleExploredPixel(wx, wz);
-                int argb;
-                if (centerCol == 0) {
-                    argb = COL_VOID;
-                } else if (z >= 2.0) {
-                    argb = sampleBilinear(wxF - 0.5, wzF - 0.5, centerCol);
+        for (int czOff = 0; czOff < regChunks; czOff++) {
+            int pyBase = czOff * chunkSize;
+            for (int cxOff = 0; cxOff < regChunks; cxOff++) {
+                int pxBase = cxOff * chunkSize;
+                FPixelWorldMapManager.ExploredChunk ec =
+                    FPixelWorldMapManager.getExploredChunk(baseCx + cxOff, baseCz + czOff);
+                if (ec == null) {
+                    for (int lz = 0; lz < chunkSize; lz++) {
+                        int py = pyBase + lz;
+                        for (int lx = 0; lx < chunkSize; lx++) {
+                            pixels.setPixel(pxBase + lx, py, 0x00000000);
+                        }
+                    }
                 } else {
-                    argb = centerCol;
+                    for (int lz = 0; lz < chunkSize; lz++) {
+                        int py = pyBase + lz;
+                        int row = lz * chunkSize;
+                        for (int lx = 0; lx < chunkSize; lx++) {
+                            pixels.setPixel(pxBase + lx, py, ec.argb[row + lx]);
+                        }
+                    }
                 }
-                pixels.setPixel(px, py, argb);
             }
         }
-        mapTexture.upload();
-        lastUploadedRev = rev;
-        lastUploadedCenterX = viewCenterX;
-        lastUploadedCenterZ = viewCenterZ;
-        lastUploadedZoom = zoomIndex;
+        tile.texture.upload();
+        tile.uploadedRev = rev;
     }
 
-    private static int sampleExploredPixel(int wx, int wz) {
-        int cx = Math.floorDiv(wx, 16);
-        int cz = Math.floorDiv(wz, 16);
-        FPixelWorldMapManager.ExploredChunk ec = FPixelWorldMapManager.getExploredChunk(cx, cz);
-        if (ec == null) return 0;
-        int lx = Math.floorMod(wx, 16);
-        int lz = Math.floorMod(wz, 16);
-        return ec.argb[lz * 16 + lx];
-    }
-
-    private static int sampleBilinear(double fx, double fz, int fallback) {
-        int x0 = (int) Math.floor(fx);
-        int z0 = (int) Math.floor(fz);
-        float tx = (float) (fx - x0);
-        float tz = (float) (fz - z0);
-
-        int c00 = sampleExploredPixel(x0, z0);
-        int c10 = sampleExploredPixel(x0 + 1, z0);
-        int c01 = sampleExploredPixel(x0, z0 + 1);
-        int c11 = sampleExploredPixel(x0 + 1, z0 + 1);
-
-        if (c00 == 0) c00 = fallback;
-        if (c10 == 0) c10 = fallback;
-        if (c01 == 0) c01 = fallback;
-        if (c11 == 0) c11 = fallback;
-
-        int r = lerpChannel((c00 >>> 16) & 0xFF, (c10 >>> 16) & 0xFF, (c01 >>> 16) & 0xFF, (c11 >>> 16) & 0xFF, tx, tz);
-        int g = lerpChannel((c00 >>> 8) & 0xFF, (c10 >>> 8) & 0xFF, (c01 >>> 8) & 0xFF, (c11 >>> 8) & 0xFF, tx, tz);
-        int b = lerpChannel(c00 & 0xFF, c10 & 0xFF, c01 & 0xFF, c11 & 0xFF, tx, tz);
-        return 0xFF000000 | (r << 16) | (g << 8) | b;
-    }
-
-    private static int lerpChannel(int v00, int v10, int v01, int v11, float tx, float tz) {
-        float top = v00 + (v10 - v00) * tx;
-        float bot = v01 + (v11 - v01) * tx;
-        return Math.max(0, Math.min(255, Math.round(top + (bot - top) * tz)));
+    private static void drawLine(GuiGraphicsExtractor gui, int x0, int y0, int x1, int y1, int color, int size) {
+        int dx = Math.abs(x1 - x0);
+        int dy = Math.abs(y1 - y0);
+        int sx = x0 < x1 ? 1 : -1;
+        int sy = y0 < y1 ? 1 : -1;
+        int err = dx - dy;
+        int half = size / 2;
+        while (true) {
+            gui.fill(x0 - half, y0 - half, x0 - half + size, y0 - half + size, color);
+            if (x0 == x1 && y0 == y1) break;
+            int e2 = err * 2;
+            if (e2 > -dy) {
+                err -= dy;
+                x0 += sx;
+            }
+            if (e2 < dx) {
+                err += dx;
+                y0 += sy;
+            }
+        }
     }
 
     private void drawPillButton(
@@ -1023,11 +1177,21 @@ public class FPixelWorldMapScreen extends Screen {
 
     private static boolean isControllerActive() {
         String mode = FPixelClientRuntime.getInputMode();
-        return mode != null && mode.toLowerCase(Locale.ROOT).contains("controller");
+        if (mode == null) return false;
+        String lower = mode.toLowerCase(Locale.ROOT);
+        return lower.contains("controller") || lower.contains("gamepad") || lower.contains("xbox") || lower.contains("playstation");
+    }
+
+    private static boolean isPlayStationController() {
+        String mode = FPixelClientRuntime.getInputMode();
+        if (mode == null) return false;
+        String lower = mode.toLowerCase(Locale.ROOT);
+        return lower.contains("playstation") || lower.contains("ps4") || lower.contains("ps5") || lower.contains("dualsense") || lower.contains("dualshock");
     }
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean isDoubleClick) {
+        FPixelClientRuntime.setInputMode("Keyboard & Mouse");
         double mx = event.x();
         double my = event.y();
 
@@ -1090,6 +1254,7 @@ public class FPixelWorldMapScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+        FPixelClientRuntime.setInputMode("Keyboard & Mouse");
         if (dragging && !formOpen) {
             viewCenterX = dragStartViewX - (event.x() - dragStartX) / zoom();
             viewCenterZ = dragStartViewZ - (event.y() - dragStartY) / zoom();
@@ -1109,6 +1274,7 @@ public class FPixelWorldMapScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double scrollX, double scrollY) {
+        FPixelClientRuntime.setInputMode("Keyboard & Mouse");
         if (formOpen) return true;
         int dw = Math.min(DRAWER_W, Math.max(180, this.width / 3));
         if (sidebarOpen && mx < dw) {
@@ -1121,6 +1287,7 @@ public class FPixelWorldMapScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
+        FPixelClientRuntime.setInputMode("Keyboard & Mouse");
         int key = event.key();
         if (key == InputConstants.KEY_ESCAPE) {
             controllerBack();
@@ -1142,10 +1309,13 @@ public class FPixelWorldMapScreen extends Screen {
     @Override
     public void onClose() {
         FPixelWorldMapManager.flushDirtyChunks();
-        if (mapTexture != null) {
-            mapTexture.close();
-            mapTexture = null;
+        for (RegionTile tile : regionTiles.values()) {
+            try {
+                tile.texture.close();
+            } catch (Throwable ignored) {
+            }
         }
+        regionTiles.clear();
         super.onClose();
     }
 }
