@@ -217,10 +217,10 @@ public final class FPixelControllerManager {
             if ((l3 && !prevL3) || (r3 && !prevR3)) mapScreen.controllerCenterOnPlayer();
             if (dpadUp && !prevDpadUp) mapScreen.controllerStepFocus(-1);
             if (dpadDown && !prevDpadDown) mapScreen.controllerStepFocus(1);
-            if ((east && !prevEast) || (dpadLeft && !prevDpadLeft) || (back && !prevBack)) {
+            if (east && !prevEast) {
                 mapScreen.controllerBack();
             }
-            if (start && !prevStart) {
+            if ((dpadLeft && !prevDpadLeft) || (back && !prevBack) || (start && !prevStart)) {
                 mapScreen.onClose();
             }
         } else if (mc.gui.screen() != null) {

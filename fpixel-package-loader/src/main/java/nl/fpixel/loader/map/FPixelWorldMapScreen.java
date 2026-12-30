@@ -513,10 +513,10 @@ public class FPixelWorldMapScreen extends Screen {
         // 1. Edge-to-edge Xaero-style terrain canvas over pure black void
         renderMapCanvas(gui, font, mc, effMouseX, effMouseY, ctrl);
 
-        // 2. Minimal floating top HUD pills (zoom + Waypoints | X Y Z + Biome | Compass + Center + Close)
+        // 2. Minimal floating top HUD pills (zoom + Waypoints | X Y Z + Biome | Compass + Close)
         renderFloatingHud(gui, font, mc, effMouseX, effMouseY, ctrl);
 
-        // 3. Floating bottom-right + / - zoom controls
+        // 3. Floating bottom-right Center / + / - controls
         renderFloatingZoomButtons(gui, font, effMouseX, effMouseY);
 
         // 4. Floating bottom-center control hint pill
@@ -567,7 +567,7 @@ public class FPixelWorldMapScreen extends Screen {
         int cW = Math.max(font.width(coordText), font.width(biome)) + 18;
         int cH = biome.isEmpty() ? 18 : 28;
         int cX = (this.width - cW) / 2;
-        if (cX > wpX + wpW + 6 && cX + cW < this.width - 108) {
+        if (cX > wpX + wpW + 6 && cX + cW < this.width - 42) {
             gui.fill(cX, 10, cX + cW, 10 + cH, COL_PILL_BG);
             FPixelContainerScreen.drawOutline(gui, cX, 10, cW, cH, COL_PILL_BORDER);
             gui.text(font, coordText, cX + (cW - font.width(coordText)) / 2, 15, COL_TEXT, false);
@@ -576,9 +576,8 @@ public class FPixelWorldMapScreen extends Screen {
             }
         }
 
-        // Top-Right: Close + Center + minimal Compass Rose (N / E / S / W)
+        // Top-Right: Close + minimal Compass Rose (N / E / S / W)
         drawPillButton(gui, font, baseClickRects, this.width - 28, 10, 18, 18, "×", COL_RED, mouseX, mouseY, this::onClose);
-        drawPillButton(gui, font, baseClickRects, this.width - 78, 10, 46, 18, "Center", COL_ICE, mouseX, mouseY, this::controllerCenterOnPlayer);
 
         int compCx = this.width - 26;
         int compCy = 52;
@@ -594,11 +593,38 @@ public class FPixelWorldMapScreen extends Screen {
 
     private void renderFloatingZoomButtons(GuiGraphicsExtractor gui, Font font, int mouseX, int mouseY) {
         int bx = this.width - 30;
+        int centerY = this.height - 86;
         int plusY = this.height - 62;
         int minusY = this.height - 38;
-        gui.fill(bx - 1, plusY + 1, bx + 22, minusY + 22, 0x66000000);
+        gui.fill(bx - 1, centerY + 1, bx + 22, minusY + 22, 0x66000000);
+        drawCenterIconButton(gui, baseClickRects, bx, centerY, 20, 20, mouseX, mouseY, this::controllerCenterOnPlayer);
         drawPillButton(gui, font, baseClickRects, bx, plusY, 20, 20, "+", COL_TEXT, mouseX, mouseY, () -> controllerZoomStep(1));
         drawPillButton(gui, font, baseClickRects, bx, minusY, 20, 20, "-", COL_TEXT, mouseX, mouseY, () -> controllerZoomStep(-1));
+    }
+
+    private void drawCenterIconButton(
+        GuiGraphicsExtractor gui,
+        List<ClickRect> targetList,
+        int x,
+        int y,
+        int w,
+        int h,
+        int mouseX,
+        int mouseY,
+        Runnable onClick
+    ) {
+        boolean hovered = mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
+        gui.fill(x, y, x + w, y + h, hovered ? 0xD8222B3B : COL_PILL_BG);
+        FPixelContainerScreen.drawOutline(gui, x, y, w, h, hovered ? COL_ICE : COL_PILL_BORDER);
+        int iconCol = hovered ? COL_TEXT : COL_ICE;
+        // Crisp target/crosshair icon centered inside 20x20 button
+        FPixelContainerScreen.drawOutline(gui, x + 5, y + 5, 10, 10, iconCol);
+        gui.fill(x + 9, y + 9, x + 11, y + 11, iconCol);
+        gui.fill(x + 9, y + 3, x + 11, y + 6, iconCol);
+        gui.fill(x + 9, y + 14, x + 11, y + 17, iconCol);
+        gui.fill(x + 3, y + 9, x + 6, y + 11, iconCol);
+        gui.fill(x + 14, y + 9, x + 17, y + 11, iconCol);
+        targetList.add(new ClickRect(x, y, w, h, onClick));
     }
 
     private void renderBottomHintPill(GuiGraphicsExtractor gui, Font font, boolean ctrl) {
