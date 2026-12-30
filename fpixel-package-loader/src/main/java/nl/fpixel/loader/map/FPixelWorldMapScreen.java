@@ -34,7 +34,7 @@ import nl.fpixel.loader.waypoints.FPixelWaypointManager.Waypoint;
  *   D-Pad Up/Down moves selection inside drawer/modal, X shares or cycles color, B backs out.
  */
 public class FPixelWorldMapScreen extends Screen {
-    private static final double[] ZOOM_LEVELS = { 0.5, 1.0, 2.0, 3.0, 4.0 };
+    private static final double[] ZOOM_LEVELS = { 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0 };
     private static final int DRAWER_W = 224;
     private static final int MODAL_W = 232;
     private static final int MODAL_H = 136;
@@ -54,7 +54,9 @@ public class FPixelWorldMapScreen extends Screen {
     private static final int COL_GOLD = 0xFFE8B949;
 
     private boolean sidebarOpen = false;
-    private int zoomIndex = 1; // 1.0x default
+    private double currentZoom = 1.0;
+    private boolean autoFitZoom = true;
+    private boolean zoomMenuOpen = false;
     private double viewCenterX = 0.0;
     private double viewCenterZ = 0.0;
     private boolean viewInitialized = false;
@@ -141,6 +143,7 @@ public class FPixelWorldMapScreen extends Screen {
         if (!viewInitialized && mc.player != null) {
             viewCenterX = mc.player.getX();
             viewCenterZ = mc.player.getZ();
+            currentZoom = computeAutoFitZoom();
             viewInitialized = true;
         }
         buildFormWidgets();
@@ -329,11 +332,36 @@ public class FPixelWorldMapScreen extends Screen {
         viewCenterZ += dy * blocksPerSec * dt;
     }
 
+    private double computeAutoFitZoom() {
+        int[] bounds = FPixelWorldMapManager.getExploredBounds();
+        if (bounds == null || this.width <= 0 || this.height <= 0) {
+            return 1.0;
+        }
+        double exploredW = (bounds[1] - bounds[0] + 1) * (double) FPixelWorldMapManager.CHUNK_SIZE;
+        double exploredH = (bounds[3] - bounds[2] + 1) * (double) FPixelWorldMapManager.CHUNK_SIZE;
+        double fillZoom = Math.max(this.width / exploredW, this.height / exploredH);
+        return Math.max(1.0, Math.min(4.0, fillZoom));
+    }
+
     public void controllerZoomStep(int dir) {
-        if (dir > 0 && zoomIndex < ZOOM_LEVELS.length - 1) {
-            zoomIndex++;
-        } else if (dir < 0 && zoomIndex > 0) {
-            zoomIndex--;
+        autoFitZoom = false;
+        zoomMenuOpen = false;
+        if (dir > 0) {
+            for (double preset : ZOOM_LEVELS) {
+                if (preset > currentZoom + 0.02) {
+                    currentZoom = preset;
+                    return;
+                }
+            }
+            currentZoom = ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
+        } else if (dir < 0) {
+            for (int i = ZOOM_LEVELS.length - 1; i >= 0; i--) {
+                if (ZOOM_LEVELS[i] < currentZoom - 0.02) {
+                    currentZoom = ZOOM_LEVELS[i];
+                    return;
+                }
+            }
+            currentZoom = ZOOM_LEVELS[0];
         }
     }
 
@@ -449,6 +477,8 @@ public class FPixelWorldMapScreen extends Screen {
     public void controllerBack() {
         if (formOpen) {
             closeForm();
+        } else if (zoomMenuOpen) {
+            zoomMenuOpen = false;
         } else if (sidebarOpen) {
             sidebarOpen = false;
         } else {
@@ -482,7 +512,7 @@ public class FPixelWorldMapScreen extends Screen {
     }
 
     private double zoom() {
-        return ZOOM_LEVELS[zoomIndex];
+        return currentZoom;
     }
 
     private int screenToWorldX(double sx) {
@@ -530,6 +560,10 @@ public class FPixelWorldMapScreen extends Screen {
         int effMouseX = formOpen ? -9999 : mouseX;
         int effMouseY = formOpen ? -9999 : mouseY;
 
+        if (autoFitZoom) {
+            currentZoom = computeAutoFitZoom();
+        }
+
         // 1. Edge-to-edge Xaero-style terrain canvas over pure black void (GPU region tiles)
         renderMapCanvas(gui, font, mc, effMouseX, effMouseY, ctrl);
 
@@ -545,6 +579,11 @@ public class FPixelWorldMapScreen extends Screen {
             renderSidebarDrawer(gui, font, mc, effMouseX, effMouseY, ctrl);
         }
 
+        // 4b. Clickable zoom scale dropdown (rendered above map & drawer edge when open)
+        if (zoomMenuOpen && !formOpen) {
+            renderZoomDropdown(gui, font, effMouseX, effMouseY);
+        }
+
         // 5. Standalone centered Create / Edit Waypoint modal overlay
         if (formOpen) {
             renderWaypointModalOverlay(gui, font, mouseX, mouseY, ctrl);
@@ -557,12 +596,13 @@ public class FPixelWorldMapScreen extends Screen {
     }
 
     private void renderFloatingHud(GuiGraphicsExtractor gui, Font font, Minecraft mc, int mouseX, int mouseY, boolean ctrl) {
-        // Top-Left: zoom readout + Waypoints toggle pill
-        String zoomLabel = String.format(Locale.ROOT, "%.1fx", zoom());
+        // Top-Left: clickable zoom scale dropdown pill + Waypoints toggle pill
+        String zoomLabel = String.format(Locale.ROOT, "%.1fx v", zoom());
         int zPillW = font.width(zoomLabel) + 12;
-        gui.fill(10, 10, 10 + zPillW, 28, COL_PILL_BG);
-        FPixelContainerScreen.drawOutline(gui, 10, 10, zPillW, 18, COL_PILL_BORDER);
-        gui.text(font, zoomLabel, 16, 15, COL_TEXT, false);
+        drawPillButton(gui, font, baseClickRects, 10, 10, zPillW, 18, zoomLabel,
+            zoomMenuOpen ? COL_ICE : (autoFitZoom ? COL_TEXT : COL_ICE), mouseX, mouseY, () -> {
+                zoomMenuOpen = !zoomMenuOpen;
+            });
 
         int wpCount = FPixelWaypointManager.getWaypoints(mc).size();
         int sharedCount = FPixelWaypointManager.getPendingShared().size();
@@ -571,6 +611,7 @@ public class FPixelWorldMapScreen extends Screen {
         int wpX = 10 + zPillW + 6;
         drawPillButton(gui, font, baseClickRects, wpX, 10, wpW, 18, wpLabel,
             sharedCount > 0 ? COL_GOLD : (sidebarOpen ? COL_ICE : COL_TEXT), mouseX, mouseY, () -> {
+                zoomMenuOpen = false;
                 sidebarOpen = !sidebarOpen;
                 drawerSelectedIndex = 0;
             });
@@ -630,6 +671,63 @@ public class FPixelWorldMapScreen extends Screen {
         drawLine(gui, compCx, compCy, tipX, tipY, COL_ICE, 1);
         gui.fill(tipX - 1, tipY - 1, tipX + 1, tipY + 1, 0xFFFF5E6C);
         gui.fill(compCx - 1, compCy - 1, compCx + 1, compCy + 1, COL_TEXT);
+    }
+
+    private void renderZoomDropdown(GuiGraphicsExtractor gui, Font font, int mouseX, int mouseY) {
+        int dx = 10;
+        int dy = 30;
+        int dw = 64;
+        int rowH = 15;
+        int totalRows = 1 + ZOOM_LEVELS.length;
+        int dh = totalRows * rowH + 4;
+
+        gui.fill(dx + 2, dy + 2, dx + dw + 2, dy + dh + 2, 0x88000000);
+        gui.fill(dx, dy, dx + dw, dy + dh, COL_DRAWER_BG);
+        FPixelContainerScreen.drawOutline(gui, dx, dy, dw, dh, COL_BORDER);
+
+        int ry = dy + 2;
+        drawZoomOption(gui, font, dx + 2, ry, dw - 4, rowH, "Auto", autoFitZoom, mouseX, mouseY, () -> {
+            autoFitZoom = true;
+            currentZoom = computeAutoFitZoom();
+            zoomMenuOpen = false;
+        });
+        ry += rowH;
+
+        for (double preset : ZOOM_LEVELS) {
+            boolean active = !autoFitZoom && Math.abs(currentZoom - preset) < 0.02;
+            String label = (preset == 0.75) ? "0.75x" : String.format(Locale.ROOT, "%.1fx", preset);
+            final double chosen = preset;
+            drawZoomOption(gui, font, dx + 2, ry, dw - 4, rowH, label, active, mouseX, mouseY, () -> {
+                autoFitZoom = false;
+                currentZoom = chosen;
+                zoomMenuOpen = false;
+            });
+            ry += rowH;
+        }
+    }
+
+    private void drawZoomOption(
+        GuiGraphicsExtractor gui,
+        Font font,
+        int x,
+        int y,
+        int w,
+        int h,
+        String label,
+        boolean active,
+        int mouseX,
+        int mouseY,
+        Runnable onClick
+    ) {
+        boolean hovered = mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
+        if (hovered) {
+            gui.fill(x, y, x + w, y + h, 0xFF1F2B3D);
+        } else if (active) {
+            gui.fill(x, y, x + w, y + h, 0xFF16202F);
+        }
+        int col = active ? COL_ICE : (hovered ? COL_TEXT : COL_MUTED);
+        gui.text(font, label, x + 6, y + 4, col, false);
+        baseClickRects.add(new ClickRect(x, y, w, h, onClick));
     }
 
     private void renderFloatingZoomButtons(GuiGraphicsExtractor gui, Font font, int mouseX, int mouseY) {
@@ -1218,6 +1316,10 @@ public class FPixelWorldMapScreen extends Screen {
                     rect.action().run();
                     return true;
                 }
+            }
+            if (zoomMenuOpen) {
+                zoomMenuOpen = false;
+                return true;
             }
             int dw = Math.min(DRAWER_W, Math.max(180, this.width / 3));
             if (sidebarOpen && mx < dw) {

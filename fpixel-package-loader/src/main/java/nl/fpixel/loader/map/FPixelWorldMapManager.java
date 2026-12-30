@@ -157,6 +157,24 @@ public final class FPixelWorldMapManager {
         return explored.size();
     }
 
+    /** Returns {minCx, maxCx, minCz, maxCz} across explored chunks, or null if none. */
+    public static int[] getExploredBounds() {
+        if (explored.isEmpty()) {
+            return null;
+        }
+        int minCx = Integer.MAX_VALUE;
+        int maxCx = Integer.MIN_VALUE;
+        int minCz = Integer.MAX_VALUE;
+        int maxCz = Integer.MIN_VALUE;
+        for (ExploredChunk ec : explored.values()) {
+            if (ec.chunkX < minCx) minCx = ec.chunkX;
+            if (ec.chunkX > maxCx) maxCx = ec.chunkX;
+            if (ec.chunkZ < minCz) minCz = ec.chunkZ;
+            if (ec.chunkZ > maxCz) maxCz = ec.chunkZ;
+        }
+        return minCx <= maxCx ? new int[] { minCx, maxCx, minCz, maxCz } : null;
+    }
+
     public static Integer getSurfaceY(int worldX, int worldZ) {
         int cx = Math.floorDiv(worldX, 16);
         int cz = Math.floorDiv(worldZ, 16);
