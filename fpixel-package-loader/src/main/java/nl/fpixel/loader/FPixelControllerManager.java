@@ -38,6 +38,7 @@ public final class FPixelControllerManager {
     private static long lastFrameNanos = 0L;
 
     private static boolean controllerOwnedMove = false;
+    private static boolean toggleCrouch = false;
     private static boolean prevForwardPush = false;
     private static boolean sawNeutralSinceFirstPush = false;
     private static long firstForwardPushNanos = 0L;
@@ -327,8 +328,12 @@ public final class FPixelControllerManager {
                 clickMapping(opts.keyJump);
             }
             opts.keyJump.setDown(south);
-            // B -> Crouch
-            opts.keyShift.setDown(east);
+            // R3 (Right Stick Click) -> Toggleable crouch
+            if (r3 && !prevR3) {
+                toggleCrouch = !toggleCrouch;
+            }
+            // B -> Temporary crouch (hold) | R3 -> Toggle crouch
+            opts.keyShift.setDown(east || toggleCrouch);
 
             // Y -> Inventory Open
             if (north && !prevNorth) {
@@ -487,7 +492,15 @@ public final class FPixelControllerManager {
         sawNeutralSinceFirstPush = false;
         firstForwardPushNanos = 0L;
         stickSprintLatched = false;
-        if (!controllerOwnedMove || opts == null) {
+        boolean wasToggleCrouch = toggleCrouch;
+        toggleCrouch = false;
+        if (opts == null) {
+            return;
+        }
+        if (wasToggleCrouch) {
+            opts.keyShift.setDown(false);
+        }
+        if (!controllerOwnedMove) {
             return;
         }
         opts.keyUp.setDown(false);
