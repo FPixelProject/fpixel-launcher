@@ -7,6 +7,7 @@ import java.util.Locale;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.input.MouseButtonInfo;
 import org.lwjgl.sdl.SDLGamepad;
 import org.lwjgl.sdl.SDLInit;
@@ -453,23 +454,31 @@ public final class FPixelControllerManager {
                 lastMapZoomNanos = now;
             }
         } else if (mc.gui.screen() != null) {
+            long win = mc.getWindow().handle();
+            int w = Math.max(1, mc.getWindow().getScreenWidth());
+            int h = Math.max(1, mc.getWindow().getScreenHeight());
+            if (cursorX < 0f || cursorY < 0f) {
+                cursorX = w / 2.0f;
+                cursorY = h / 2.0f;
+                SDLMouse.SDL_ShowCursor();
+                SDLMouse.SDL_WarpMouseInWindow(win, cursorX, cursorY);
+                mc.mouseHandler.onMove(win, cursorX, cursorY, 0.0, 0.0);
+            }
             float lx = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFTX);
             float ly = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_LEFTY);
             if (Math.abs(lx) > MOVE_DEADZONE || Math.abs(ly) > MOVE_DEADZONE) {
-                int w = mc.getWindow().getScreenWidth();
-                int h = mc.getWindow().getScreenHeight();
-                if (cursorX < 0f || cursorY < 0f) {
-                    cursorX = (float) mc.mouseHandler.xpos();
-                    cursorY = (float) mc.mouseHandler.ypos();
-                }
+                float prevX = cursorX;
+                float prevY = cursorY;
                 cursorX = Math.max(0f, Math.min(w, cursorX + applyCurve(lx, MOVE_DEADZONE) * CURSOR_SPEED_PX_PER_SEC * dt));
                 cursorY = Math.max(0f, Math.min(h, cursorY + applyCurve(ly, MOVE_DEADZONE) * CURSOR_SPEED_PX_PER_SEC * dt));
-                SDLMouse.SDL_WarpMouseInWindow(mc.getWindow().handle(), cursorX, cursorY);
+                SDLMouse.SDL_ShowCursor();
+                SDLMouse.SDL_WarpMouseInWindow(win, cursorX, cursorY);
+                mc.mouseHandler.onMove(win, cursorX, cursorY, cursorX - prevX, cursorY - prevY);
                 FPixelClientRuntime.setInputMode(detectedFamily);
             }
             float ry = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_RIGHTY);
             if (Math.abs(ry) > LOOK_DEADZONE) {
-                mc.mouseHandler.onScroll(mc.getWindow().handle(), 0.0, -applyCurve(ry, LOOK_DEADZONE) * dt * 8.0);
+                mc.mouseHandler.onScroll(win, 0.0, -applyCurve(ry, LOOK_DEADZONE) * dt * 8.0);
             }
         } else if (mc.player != null) {
             cursorX = -1f;
@@ -484,6 +493,73 @@ public final class FPixelControllerManager {
                 FPixelClientRuntime.setInputMode(detectedFamily);
             }
         }
+    }
+
+    /**
+     * Renders a crisp, always-visible virtual pointer cursor on top of every UI screen
+     * (chests, furnaces, crafting tables, inventories, menus) when a controller is active,
+     * so players can always see what they have selected even without touching a physical mouse.
+     */
+    public static void renderVirtualCursor(GuiGraphicsExtractor gui, int mouseX, int mouseY) {
+        if (gui == null || activeGamepad == 0L) {
+            return;
+        }
+        String mode = FPixelClientRuntime.getInputMode();
+        if (mode == null) {
+            return;
+        }
+        String lower = mode.toLowerCase(Locale.ROOT);
+        boolean ctrlActive = lower.contains("controller")
+            || lower.contains("xbox")
+            || lower.contains("playstation")
+            || lower.contains("gamepad");
+        if (!ctrlActive) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.gui.screen() == null) {
+            return;
+        }
+        if (mc.gui.screen() instanceof nl.fpixel.loader.map.FPixelWorldMapScreen mapScreen
+            && !mapScreen.isModalOrDrawerOpen()) {
+            return;
+        }
+
+        int x = mouseX;
+        int y = mouseY;
+        if (x < 0 || y < 0) {
+            if (cursorX >= 0f && cursorY >= 0f) {
+                x = (int) Math.round(cursorX * mc.getWindow().getGuiScaledWidth() / Math.max(1.0, mc.getWindow().getScreenWidth()));
+                y = (int) Math.round(cursorY * mc.getWindow().getGuiScaledHeight() / Math.max(1.0, mc.getWindow().getScreenHeight()));
+            } else {
+                x = mc.getWindow().getGuiScaledWidth() / 2;
+                y = mc.getWindow().getGuiScaledHeight() / 2;
+            }
+        }
+
+        gui.nextStratum();
+        // Classic crisp arrow pointer with black outline, white body & ice-cyan accent
+        int outline = 0xFF000000;
+        int fill = 0xFFFFFFFF;
+        int accent = 0xFF57C7FF;
+
+        int[] widths = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 5, 4, 3, 2 };
+        for (int row = 0; row < widths.length; row++) {
+            int w = widths[row];
+            gui.fill(x - 1, y + row, x + w + 1, y + row + 1, outline);
+        }
+        gui.fill(x, y - 1, x + 2, y, outline);
+        gui.fill(x, y + widths.length, x + 2, y + widths.length + 1, outline);
+
+        for (int row = 1; row < widths.length - 1; row++) {
+            int w = Math.max(1, widths[row] - 1);
+            gui.fill(x, y + row, x + w, y + row + 1, fill);
+            if (row >= 3 && row <= 8) {
+                gui.fill(x, y + row, x + 1, y + row + 1, accent);
+            }
+        }
+        // Bright tip pixel
+        gui.fill(x, y, x + 1, y + 1, accent);
     }
 
     private static float readAxis(int axis) {

@@ -21,10 +21,8 @@ import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.gui.screens.inventory.ShulkerBoxScreen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
-import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import net.minecraft.world.inventory.Slot;
@@ -50,8 +48,6 @@ public final class FPixelClientHooks {
     private static Field rbHeightField;
     private static Field rbXOffsetField;
     private static Field rbWidthTooNarrowField;
-    private static Field furnaceLitSpriteField;
-    private static Field furnaceBurnSpriteField;
 
     private FPixelClientHooks() {}
 
@@ -238,67 +234,105 @@ public final class FPixelClientHooks {
     }
 
     /**
-     * Re-draws the unlit flame/arrow tracks and live animated litProgress/burnProgress
-     * sprites above our opaque dark-mode workstation card for Furnace, Blast Furnace,
-     * and Smoker screens.
+     * Draws unmistakable, vibrant native flame & smelting progress graphics above the
+     * dark-mode workstation card for Furnace, Blast Furnace, and Smoker screens
+     * (independent of dark-mode sprite recoloring), plus a warm glow on the fuel slot
+     * whenever the furnace is actively burning.
      */
     private static void renderFurnaceProgress(AbstractFurnaceScreen<?> screen, GuiGraphicsExtractor gui) {
-        try {
-            ensureFurnaceFields();
-            Identifier litSprite = (Identifier) furnaceLitSpriteField.get(screen);
-            Identifier burnSprite = (Identifier) furnaceBurnSpriteField.get(screen);
+        AbstractFurnaceMenu menu = screen.getMenu();
+        boolean lit = menu.isLit();
+        float litProg = lit ? Mth.clamp(menu.getLitProgress(), 0.0f, 1.0f) : 0.0f;
+        float burnProg = Mth.clamp(menu.getBurnProgress(), 0.0f, 1.0f);
 
-            int trackCol = 0xFF282F3D;
-            // Subtle unlit flame track at (56, 36), 14x14
-            int fx = 56;
-            int fy = 36;
-            gui.fill(fx + 5, fy + 1, fx + 9, fy + 4, trackCol);
-            gui.fill(fx + 3, fy + 4, fx + 11, fy + 8, trackCol);
-            gui.fill(fx + 1, fy + 7, fx + 13, fy + 13, trackCol);
+        int trackFill = 0xFF1E2432;
+        int trackEdge = 0xFF475266;
 
-            // Subtle unlit right-pointing arrow track at (79, 34), 24x16
-            int ax = 79;
-            int ay = 34;
-            gui.fill(ax, ay + 6, ax + 16, ay + 10, trackCol);
-            gui.fill(ax + 16, ay + 2, ax + 18, ay + 14, trackCol);
-            gui.fill(ax + 18, ay + 4, ax + 20, ay + 12, trackCol);
-            gui.fill(ax + 20, ay + 6, ax + 22, ay + 10, trackCol);
-            gui.fill(ax + 22, ay + 7, ax + 24, ay + 9, trackCol);
+        // 1. Flame icon slot at (56, 36), 14x14
+        int fx = 56;
+        int fy = 36;
+        drawFlameSilhouette(gui, fx, fy, 0, trackEdge);
+        drawFlameSilhouette(gui, fx, fy, 1, trackFill);
 
-            AbstractFurnaceMenu menu = screen.getMenu();
-            if (menu.isLit() && litSprite != null) {
-                int litH = Math.max(1, Math.min(14, Mth.ceil(menu.getLitProgress() * 13.0f) + 1));
-                gui.blitSprite(
-                    RenderPipelines.GUI_TEXTURED,
-                    litSprite,
-                    14,
-                    14,
-                    0,
-                    14 - litH,
-                    fx,
-                    fy + 14 - litH,
-                    14,
-                    litH
-                );
+        if (lit) {
+            int litH = Math.max(2, Math.min(14, Mth.ceil(litProg * 13.0f) + 1));
+            int topY = fy + 14 - litH;
+            int flicker = (int) ((System.currentTimeMillis() / 120L) % 3L);
+
+            // Warm glowing ring around the active fuel slot (55, 52, 18x18)
+            FPixelContainerScreen.drawOutline(gui, 55, 52, 18, 18, 0xEEFF8A24);
+            gui.fill(56, 53, 72, 70, 0x26FF6B1A);
+
+            // Layered animated pixel fire clipped to current fuel height
+            fillClipped(gui, fx + 5, fy + 1 + (flicker == 0 ? 0 : 1), fx + 9, fy + 4, topY, 0xFFFF4D1A);
+            fillClipped(gui, fx + 3, fy + 4, fx + 11, fy + 8, topY, 0xFFFF4D1A);
+            fillClipped(gui, fx + 1, fy + 7, fx + 13, fy + 13, topY, 0xFFFF4D1A);
+            fillClipped(gui, fx + 4, fy + 5, fx + 10, fy + 13, topY, 0xFFFFA81E);
+            fillClipped(gui, fx + 2, fy + 8, fx + 12, fy + 13, topY, 0xFFFFA81E);
+            fillClipped(gui, fx + 5, fy + 8 + (flicker == 2 ? 1 : 0), fx + 9, fy + 13, topY, 0xFFFFF37A);
+            fillClipped(gui, fx + 4, fy + 10, fx + 10, fy + 13, topY, 0xFFFFF37A);
+            // Tiny rising spark
+            if (litH >= 10) {
+                int sx = flicker == 0 ? fx + 6 : (flicker == 1 ? fx + 8 : fx + 5);
+                fillClipped(gui, sx, fy, sx + 1, fy + 1, topY, 0xFFFFD166);
             }
-            if (burnSprite != null) {
-                int burnW = Math.max(0, Math.min(24, Mth.ceil(menu.getBurnProgress() * 24.0f)));
-                if (burnW > 0) {
-                    gui.blitSprite(
-                        RenderPipelines.GUI_TEXTURED,
-                        burnSprite,
-                        24,
-                        16,
-                        0,
-                        0,
-                        ax,
-                        ay,
-                        burnW,
-                        16
-                    );
+        }
+
+        // 2. Smelting progress arrow at (79, 34), 24x16
+        int ax = 79;
+        int ay = 34;
+        // Crisp border & unlit interior
+        drawArrowMask(gui, ax, ay, 24, trackEdge, trackEdge);
+        gui.fill(ax + 1, ay + 6, ax + 16, ay + 10, trackFill);
+        gui.fill(ax + 16, ay + 3, ax + 18, ay + 13, trackFill);
+        gui.fill(ax + 18, ay + 5, ax + 20, ay + 11, trackFill);
+        gui.fill(ax + 20, ay + 7, ax + 22, ay + 9, trackFill);
+
+        int burnW = Math.max(0, Math.min(24, Mth.ceil(burnProg * 24.0f)));
+        if (burnW > 0) {
+            drawArrowMask(gui, ax, ay, burnW, 0xFF57C7FF, 0xFFB8EAFF);
+        }
+    }
+
+    private static void drawFlameSilhouette(GuiGraphicsExtractor gui, int fx, int fy, int inset, int color) {
+        if (inset == 0) {
+            gui.fill(fx + 4, fy, fx + 10, fy + 4, color);
+            gui.fill(fx + 2, fy + 3, fx + 12, fy + 8, color);
+            gui.fill(fx, fy + 6, fx + 14, fy + 14, color);
+        } else {
+            gui.fill(fx + 5, fy + 1, fx + 9, fy + 4, color);
+            gui.fill(fx + 3, fy + 4, fx + 11, fy + 8, color);
+            gui.fill(fx + 1, fy + 7, fx + 13, fy + 13, color);
+        }
+    }
+
+    private static void drawArrowMask(GuiGraphicsExtractor gui, int ax, int ay, int maxW, int bodyCol, int hiCol) {
+        int endX = ax + maxW;
+        if (endX <= ax) return;
+        // Shaft (x: 0..15, y: 5..11)
+        int shaftEnd = Math.min(endX, ax + 16);
+        if (shaftEnd > ax) {
+            gui.fill(ax, ay + 5, shaftEnd, ay + 11, bodyCol);
+            gui.fill(ax, ay + 6, shaftEnd, ay + 7, hiCol);
+        }
+        // Arrowhead tiers
+        int[][] tiers = { { 16, 18, 2, 14 }, { 18, 20, 4, 12 }, { 20, 22, 6, 10 }, { 22, 24, 7, 9 } };
+        for (int[] t : tiers) {
+            int tx0 = ax + t[0];
+            int tx1 = Math.min(endX, ax + t[1]);
+            if (tx1 > tx0) {
+                gui.fill(tx0, ay + t[2], tx1, ay + t[3], bodyCol);
+                if (t[2] + 1 < t[3]) {
+                    gui.fill(tx0, ay + t[2] + 1, tx1, ay + t[2] + 2, hiCol);
                 }
             }
-        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+
+    private static void fillClipped(GuiGraphicsExtractor gui, int x0, int y0, int x1, int y1, int minY, int color) {
+        int cy0 = Math.max(y0, minY);
+        if (y1 > cy0 && x1 > x0) {
+            gui.fill(x0, cy0, x1, y1, color);
         }
     }
 
@@ -464,17 +498,5 @@ public final class FPixelClientHooks {
         rbHeightField = h;
         rbXOffsetField = xo;
         rbWidthTooNarrowField = wn;
-    }
-
-    private static synchronized void ensureFurnaceFields() throws ReflectiveOperationException {
-        if (furnaceLitSpriteField != null) {
-            return;
-        }
-        Field lit = AbstractFurnaceScreen.class.getDeclaredField("litProgressSprite");
-        Field burn = AbstractFurnaceScreen.class.getDeclaredField("burnProgressSprite");
-        lit.setAccessible(true);
-        burn.setAccessible(true);
-        furnaceLitSpriteField = lit;
-        furnaceBurnSpriteField = burn;
     }
 }

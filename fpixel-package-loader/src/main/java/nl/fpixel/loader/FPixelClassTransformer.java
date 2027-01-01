@@ -37,6 +37,7 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
     private static final String TARGET_CAMERA = "net/minecraft/client/Camera";
     private static final String TARGET_MOUSE_HANDLER = "net/minecraft/client/MouseHandler";
     private static final String HOOKS_OWNER = "nl/fpixel/loader/FPixelClientHooks";
+    private static final String CONTROLLER_OWNER = "nl/fpixel/loader/FPixelControllerManager";
     private static final String MOB_ANIM_OWNER = "nl/fpixel/loader/FPixelMobAnimations";
     private static final String MINIMAP_OWNER = "nl/fpixel/loader/map/FPixelMinimapHud";
     private static final String ZOOM_OWNER = "nl/fpixel/loader/FPixelZoomManager";
@@ -118,6 +119,30 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
                                 false
                             );
                             super.visitVarInsn(Opcodes.ASTORE, 1);
+                        }
+                    };
+                }
+                if ("extractRenderState".equals(name)
+                    && "(Lnet/minecraft/client/DeltaTracker;ZZ)V".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitMethodInsn(int opcode, String owner, String mName, String mDesc, boolean isInterface) {
+                            super.visitMethodInsn(opcode, owner, mName, mDesc, isInterface);
+                            if (opcode == Opcodes.INVOKEVIRTUAL
+                                && "net/minecraft/client/gui/screens/Screen".equals(owner)
+                                && "extractRenderStateWithTooltipAndSubtitles".equals(mName)
+                                && "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V".equals(mDesc)) {
+                                super.visitVarInsn(Opcodes.ALOAD, 7);
+                                super.visitVarInsn(Opcodes.ILOAD, 5);
+                                super.visitVarInsn(Opcodes.ILOAD, 6);
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    CONTROLLER_OWNER,
+                                    "renderVirtualCursor",
+                                    "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;II)V",
+                                    false
+                                );
+                            }
                         }
                     };
                 }
