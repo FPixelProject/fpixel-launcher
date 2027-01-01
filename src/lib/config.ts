@@ -828,6 +828,50 @@ function normalizeTagVersion(tag: string): string {
   return tag.trim().replace(/^v/i, '')
 }
 
+function prereleaseChannelRank(pre: string): number {
+  const lower = pre.toLowerCase()
+  if (!lower) return 4 // stable
+  if (lower.startsWith('rc')) return 3
+  if (lower.startsWith('beta')) return 2
+  if (lower.startsWith('canary')) return 1
+  return 0
+}
+
+export function compareVersions(a: string, b: string): number {
+  const normA = normalizeTagVersion(a)
+  const normB = normalizeTagVersion(b)
+  const [coreA, preA = ''] = normA.split('-', 2)
+  const [coreB, preB = ''] = normB.split('-', 2)
+
+  const partsA = coreA.split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const partsB = coreB.split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const maxCore = Math.max(partsA.length, partsB.length)
+  for (let i = 0; i < maxCore; i++) {
+    const diff = (partsA[i] ?? 0) - (partsB[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+
+  if (preA === preB) return 0
+  const rankDiff = prereleaseChannelRank(preA) - prereleaseChannelRank(preB)
+  if (rankDiff !== 0) return rankDiff
+
+  const segA = preA.split('.')
+  const segB = preB.split('.')
+  const maxSeg = Math.max(segA.length, segB.length)
+  for (let i = 0; i < maxSeg; i++) {
+    const sa = segA[i] ?? ''
+    const sb = segB[i] ?? ''
+    if (sa === sb) continue
+    const na = /^\d+$/.test(sa) ? Number.parseInt(sa, 10) : NaN
+    const nb = /^\d+$/.test(sb) ? Number.parseInt(sb, 10) : NaN
+    if (!Number.isNaN(na) && !Number.isNaN(nb)) {
+      return na - nb
+    }
+    return sa.localeCompare(sb)
+  }
+  return 0
+}
+
 export const updatesApi = {
   async checkForUpdate(channel: UpdateChannel): Promise<ReleaseCheckResult> {
     const response = await fetch(LAUNCHER_RELEASES_API_URL, {
@@ -850,14 +894,16 @@ export const updatesApi = {
       assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>
     }>
 
-    const matching = (Array.isArray(releases) ? releases : []).filter((rel) => {
-      if (rel.draft || !rel.tag_name) return false
-      const tag = rel.tag_name.toLowerCase()
-      if (tag.startsWith('runtime-')) return false
-      if (channel === 'canary') return tag.includes('-canary')
-      if (channel === 'beta') return tag.includes('-beta')
-      return !rel.prerelease && !tag.includes('-')
-    })
+    const matching = (Array.isArray(releases) ? releases : [])
+      .filter((rel) => {
+        if (rel.draft || !rel.tag_name) return false
+        const tag = rel.tag_name.toLowerCase()
+        if (tag.startsWith('runtime-')) return false
+        if (channel === 'canary') return tag.includes('-canary')
+        if (channel === 'beta') return tag.includes('-beta')
+        return !rel.prerelease && !tag.includes('-')
+      })
+      .sort((a, b) => compareVersions(b.tag_name || '', a.tag_name || ''))
 
     const latest = matching[0]
     if (!latest || !latest.tag_name || !latest.html_url) {
@@ -871,6 +917,10 @@ export const updatesApi = {
 
     const latestVersion = normalizeTagVersion(latest.tag_name)
     const currentVersion = normalizeTagVersion(appConfig.appVersion)
+    const sameChannel = channel === appConfig.updateChannel
+    const hasUpdate = sameChannel
+      ? compareVersions(latestVersion, currentVersion) > 0
+      : latestVersion !== currentVersion
 
     return {
       channel,
@@ -888,7 +938,7 @@ export const updatesApi = {
             size: typeof a.size === 'number' ? a.size : 0,
           })),
       },
-      hasUpdate: latestVersion !== currentVersion,
+      hasUpdate,
     }
   },
 }
