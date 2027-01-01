@@ -39,6 +39,7 @@ public final class FPixelControllerManager {
 
     private static boolean controllerOwnedMove = false;
     private static boolean toggleCrouch = false;
+    private static boolean suppressEastUntilRelease = false;
     private static boolean prevForwardPush = false;
     private static boolean sawNeutralSinceFirstPush = false;
     private static long firstForwardPushNanos = 0L;
@@ -221,6 +222,9 @@ public final class FPixelControllerManager {
             if ((l3 && !prevL3) || (r3 && !prevR3)) mapScreen.controllerCenterOnPlayer();
             if (dpadUp && !prevDpadUp) mapScreen.controllerStepFocus(-1);
             if (dpadDown && !prevDpadDown) mapScreen.controllerStepFocus(1);
+            if (east) {
+                suppressEastUntilRelease = true;
+            }
             if (east && !prevEast) {
                 mapScreen.controllerBack();
             }
@@ -257,6 +261,9 @@ public final class FPixelControllerManager {
                     north ? InputConstants.PRESS : InputConstants.RELEASE
                 );
                 prevMenuShiftLeftDown = north;
+            }
+            if (east) {
+                suppressEastUntilRelease = true;
             }
             // B / Circle or Start (or Back / View when inside World Map) -> Close current menu
             boolean closeMapBtn = (mc.gui.screen() instanceof nl.fpixel.loader.map.FPixelWorldMapScreen)
@@ -332,8 +339,13 @@ public final class FPixelControllerManager {
             if (r3 && !prevR3) {
                 toggleCrouch = !toggleCrouch;
             }
+            // Prevent accidental crouch when closing a chest/furnace/crafting table/menu with B
+            if (!east) {
+                suppressEastUntilRelease = false;
+            }
+            boolean holdCrouch = east && !suppressEastUntilRelease;
             // B -> Temporary crouch (hold) | R3 -> Toggle crouch
-            opts.keyShift.setDown(east || toggleCrouch);
+            opts.keyShift.setDown(holdCrouch || toggleCrouch);
 
             // Y -> Inventory Open
             if (north && !prevNorth) {
