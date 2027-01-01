@@ -9,6 +9,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.world.item.Items;
 import org.lwjgl.sdl.SDLGamepad;
 import org.lwjgl.sdl.SDLInit;
 import org.lwjgl.sdl.SDLMouse;
@@ -24,7 +25,8 @@ import org.lwjgl.system.MemoryUtil;
 public final class FPixelControllerManager {
     private static final float MOVE_DEADZONE = 0.18f;
     private static final float LOOK_DEADZONE = 0.15f;
-    private static final float TRIGGER_THRESHOLD = 0.35f;
+    private static final float TRIGGER_PRESS_THRESHOLD = 0.25f;
+    private static final float TRIGGER_RELEASE_THRESHOLD = 0.15f;
     private static final float SPRINT_PUSH_THRESHOLD = -0.75f;
     private static final float SPRINT_NEUTRAL_THRESHOLD = -0.35f;
     private static final long SPRINT_DOUBLE_TAP_WINDOW_NANOS = 360_000_000L;
@@ -39,6 +41,9 @@ public final class FPixelControllerManager {
     private static long lastFrameNanos = 0L;
 
     private static boolean controllerOwnedMove = false;
+    private static boolean controllerOwnedAttack = false;
+    private static boolean controllerOwnedUse = false;
+    private static int shieldResumeDelayTicks = 0;
     private static boolean toggleCrouch = false;
     private static boolean suppressEastUntilRelease = false;
     private static boolean prevForwardPush = false;
@@ -186,8 +191,8 @@ public final class FPixelControllerManager {
         boolean back = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_BACK);
         boolean start = SDLGamepad.SDL_GetGamepadButton(activeGamepad, SDLGamepad.SDL_GAMEPAD_BUTTON_START);
 
-        boolean rtHeld = rt > TRIGGER_THRESHOLD;
-        boolean ltHeld = lt > TRIGGER_THRESHOLD;
+        boolean rtHeld = prevRt ? (rt > TRIGGER_RELEASE_THRESHOLD) : (rt > TRIGGER_PRESS_THRESHOLD);
+        boolean ltHeld = prevLt ? (lt > TRIGGER_RELEASE_THRESHOLD) : (lt > TRIGGER_PRESS_THRESHOLD);
 
         boolean anyActive = Math.abs(lx) > MOVE_DEADZONE || Math.abs(ly) > MOVE_DEADZONE
             || Math.abs(rx) > LOOK_DEADZONE || Math.abs(ry) > LOOK_DEADZONE
@@ -367,17 +372,52 @@ public final class FPixelControllerManager {
                 mc.player.getInventory().setSelectedSlot((slot + 1) % 9);
             }
 
-            // RT -> Break / Attack
-            if (rtHeld && !prevRt) {
+            // RT -> Break / Attack (seamlessly drops shield briefly when LT+RT pressed together)
+            boolean attackedThisTick = false;
+            if (rtHeld && !prevRt && mc.player.isUsingItem() && mc.player.getUseItem().is(Items.SHIELD)) {
+                if (mc.gameMode != null) {
+                    mc.gameMode.releaseUsingItem(mc.player);
+                }
+                opts.keyUse.setDown(false);
+                controllerOwnedUse = false;
+                shieldResumeDelayTicks = 2;
                 clickMapping(opts.keyAttack);
+                opts.keyAttack.setDown(true);
+                controllerOwnedAttack = true;
+                attackedThisTick = true;
             }
-            opts.keyAttack.setDown(rtHeld);
 
-            // LT -> Place / Use
-            if (ltHeld && !prevLt) {
-                clickMapping(opts.keyUse);
+            if (rtHeld) {
+                if (!prevRt && !attackedThisTick) {
+                    clickMapping(opts.keyAttack);
+                }
+                opts.keyAttack.setDown(true);
+                controllerOwnedAttack = true;
+            } else if (controllerOwnedAttack) {
+                opts.keyAttack.setDown(false);
+                controllerOwnedAttack = false;
             }
-            opts.keyUse.setDown(ltHeld);
+
+            // LT -> Place / Use / Shield (automatically raises shield again after LT+RT attack)
+            if (shieldResumeDelayTicks > 0) {
+                shieldResumeDelayTicks--;
+                opts.keyUse.setDown(false);
+                controllerOwnedUse = false;
+                if (shieldResumeDelayTicks == 0 && ltHeld) {
+                    clickMapping(opts.keyUse);
+                    opts.keyUse.setDown(true);
+                    controllerOwnedUse = true;
+                }
+            } else if (ltHeld) {
+                if (!prevLt) {
+                    clickMapping(opts.keyUse);
+                }
+                opts.keyUse.setDown(true);
+                controllerOwnedUse = true;
+            } else if (controllerOwnedUse) {
+                opts.keyUse.setDown(false);
+                controllerOwnedUse = false;
+            }
 
             // DPAD-UP -> Switch player vision (1st / 2nd / 3rd person)
             if (dpadUp && !prevDpadUp) {
@@ -580,10 +620,21 @@ public final class FPixelControllerManager {
         sawNeutralSinceFirstPush = false;
         firstForwardPushNanos = 0L;
         stickSprintLatched = false;
+        shieldResumeDelayTicks = 0;
         boolean wasToggleCrouch = toggleCrouch;
         toggleCrouch = false;
         if (opts == null) {
+            controllerOwnedAttack = false;
+            controllerOwnedUse = false;
             return;
+        }
+        if (controllerOwnedAttack) {
+            opts.keyAttack.setDown(false);
+            controllerOwnedAttack = false;
+        }
+        if (controllerOwnedUse) {
+            opts.keyUse.setDown(false);
+            controllerOwnedUse = false;
         }
         if (wasToggleCrouch) {
             opts.keyShift.setDown(false);
