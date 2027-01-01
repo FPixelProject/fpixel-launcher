@@ -31,7 +31,10 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
     private static final String TARGET_MINECRAFT = "net/minecraft/client/Minecraft";
     private static final String TARGET_CHAT_COMPONENT = "net/minecraft/client/gui/components/ChatComponent";
     private static final String TARGET_CLIENT_PACKET_LISTENER = "net/minecraft/client/multiplayer/ClientPacketListener";
+    private static final String TARGET_MODEL_FEATURE_RENDERER = "net/minecraft/client/renderer/feature/ModelFeatureRenderer";
+    private static final String TARGET_LIVING_ENTITY_RENDERER = "net/minecraft/client/renderer/entity/LivingEntityRenderer";
     private static final String HOOKS_OWNER = "nl/fpixel/loader/FPixelClientHooks";
+    private static final String MOB_ANIM_OWNER = "nl/fpixel/loader/FPixelMobAnimations";
 
     @Override
     public byte[] transform(
@@ -70,6 +73,12 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
         }
         if (TARGET_CLIENT_PACKET_LISTENER.equals(className)) {
             return transformClientPacketListener(classfileBuffer);
+        }
+        if (TARGET_MODEL_FEATURE_RENDERER.equals(className)) {
+            return transformModelFeatureRenderer(classfileBuffer);
+        }
+        if (TARGET_LIVING_ENTITY_RENDERER.equals(className)) {
+            return transformLivingEntityRenderer(classfileBuffer);
         }
         return null;
     }
@@ -454,6 +463,93 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
                             super.visitInsn(Opcodes.RETURN);
                             super.visitLabel(continueVanilla);
                             super.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
+                        }
+                    };
+                }
+                return mv;
+            }
+        };
+        reader.accept(visitor, 0);
+        return writer.toByteArray();
+    }
+
+    static byte[] transformModelFeatureRenderer(byte[] bytecode) {
+        ClassReader reader = new ClassReader(bytecode);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ("prepareModel".equals(name)
+                    && "(Lnet/minecraft/client/renderer/feature/ModelFeatureRenderer$Submit;)V".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitMethodInsn(int opcode, String owner, String mName, String mDesc, boolean isInterface) {
+                            super.visitMethodInsn(opcode, owner, mName, mDesc, isInterface);
+                            if (opcode == Opcodes.INVOKEVIRTUAL
+                                && "net/minecraft/client/model/Model".equals(owner)
+                                && "setupAnim".equals(mName)
+                                && "(Ljava/lang/Object;)V".equals(mDesc)) {
+                                super.visitVarInsn(Opcodes.ALOAD, 3);
+                                super.visitVarInsn(Opcodes.ALOAD, 1);
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKEVIRTUAL,
+                                    "net/minecraft/client/renderer/feature/ModelFeatureRenderer$Submit",
+                                    "state",
+                                    "()Ljava/lang/Object;",
+                                    false
+                                );
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    MOB_ANIM_OWNER,
+                                    "apply",
+                                    "(Lnet/minecraft/client/model/Model;Ljava/lang/Object;)V",
+                                    false
+                                );
+                            }
+                        }
+                    };
+                }
+                return mv;
+            }
+        };
+        reader.accept(visitor, 0);
+        return writer.toByteArray();
+    }
+
+    static byte[] transformLivingEntityRenderer(byte[] bytecode) {
+        ClassReader reader = new ClassReader(bytecode);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ("submit".equals(name)
+                    && "(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitMethodInsn(int opcode, String owner, String mName, String mDesc, boolean isInterface) {
+                            super.visitMethodInsn(opcode, owner, mName, mDesc, isInterface);
+                            if (opcode == Opcodes.INVOKEVIRTUAL
+                                && "net/minecraft/client/model/EntityModel".equals(owner)
+                                && "setupAnim".equals(mName)
+                                && "(Ljava/lang/Object;)V".equals(mDesc)) {
+                                super.visitVarInsn(Opcodes.ALOAD, 0);
+                                super.visitFieldInsn(
+                                    Opcodes.GETFIELD,
+                                    "net/minecraft/client/renderer/entity/LivingEntityRenderer",
+                                    "model",
+                                    "Lnet/minecraft/client/model/EntityModel;"
+                                );
+                                super.visitVarInsn(Opcodes.ALOAD, 1);
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    MOB_ANIM_OWNER,
+                                    "apply",
+                                    "(Lnet/minecraft/client/model/Model;Ljava/lang/Object;)V",
+                                    false
+                                );
+                            }
                         }
                     };
                 }
