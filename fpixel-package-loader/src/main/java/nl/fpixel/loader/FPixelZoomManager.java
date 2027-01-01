@@ -9,7 +9,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 /**
  * Built-in FPixel Core optical zoom package (fpixel-zoom).
  * - Keyboard: hold Z during gameplay (+ mouse scroll wheel to fine-tune zoom level)
- * - Controller: press R3 (Right Stick Click) to toggle zoom on/off
+ * - Controller: press DPAD-LEFT (Arrow Left) to toggle zoom on/off
  * Smooth exponential FOV interpolation + proportional camera sensitivity scaling.
  */
 public final class FPixelZoomManager {

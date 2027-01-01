@@ -24,9 +24,9 @@ public final class FPixelControllerManager {
     private static final float MOVE_DEADZONE = 0.18f;
     private static final float LOOK_DEADZONE = 0.15f;
     private static final float TRIGGER_THRESHOLD = 0.35f;
-    private static final float SPRINT_FORWARD_THRESHOLD = -0.85f;
-    private static final float SPRINT_RELEASE_THRESHOLD = -0.55f;
-    private static final int SPRINT_HOLD_TICKS = 4;
+    private static final float SPRINT_PUSH_THRESHOLD = -0.75f;
+    private static final float SPRINT_NEUTRAL_THRESHOLD = -0.35f;
+    private static final long SPRINT_DOUBLE_TAP_WINDOW_NANOS = 360_000_000L;
     private static final float LOOK_SPEED_DEG_PER_SEC = 185.0f;
     private static final float CURSOR_SPEED_PX_PER_SEC = 560.0f;
     private static final int RESCAN_INTERVAL_TICKS = 40;
@@ -38,7 +38,10 @@ public final class FPixelControllerManager {
     private static long lastFrameNanos = 0L;
 
     private static boolean controllerOwnedMove = false;
-    private static int forwardHoldTicks = 0;
+    private static boolean prevForwardPush = false;
+    private static boolean sawNeutralSinceFirstPush = false;
+    private static long firstForwardPushNanos = 0L;
+    private static boolean stickSprintLatched = false;
     private static boolean prevSouth = false;
     private static boolean prevEast = false;
     private static boolean prevWest = false;
@@ -220,7 +223,7 @@ public final class FPixelControllerManager {
             if (east && !prevEast) {
                 mapScreen.controllerBack();
             }
-            if ((dpadLeft && !prevDpadLeft) || (back && !prevBack) || (start && !prevStart)) {
+            if ((back && !prevBack) || (start && !prevStart)) {
                 mapScreen.onClose();
             }
         } else if (mc.gui.screen() != null) {
@@ -254,9 +257,9 @@ public final class FPixelControllerManager {
                 );
                 prevMenuShiftLeftDown = north;
             }
-            // B / Circle or Start (or DPAD-LEFT / Back when inside World Map) -> Close current menu
+            // B / Circle or Start (or Back / View when inside World Map) -> Close current menu
             boolean closeMapBtn = (mc.gui.screen() instanceof nl.fpixel.loader.map.FPixelWorldMapScreen)
-                && ((dpadLeft && !prevDpadLeft) || (back && !prevBack));
+                && (back && !prevBack);
             if (((east && !prevEast) || (start && !prevStart) || closeMapBtn) && mc.gui.screen() != null) {
                 mc.gui.screen().onClose();
             }
@@ -274,21 +277,48 @@ public final class FPixelControllerManager {
 
             Options opts = mc.options;
             boolean moveActive = Math.abs(lx) > MOVE_DEADZONE || Math.abs(ly) > MOVE_DEADZONE;
+            boolean forwardPush = ly < SPRINT_PUSH_THRESHOLD;
+            boolean forwardReleased = ly > SPRINT_NEUTRAL_THRESHOLD;
+            long now = System.nanoTime();
+
+            if (forwardPush && !prevForwardPush) {
+                if (sawNeutralSinceFirstPush
+                    && firstForwardPushNanos != 0L
+                    && (now - firstForwardPushNanos) <= SPRINT_DOUBLE_TAP_WINDOW_NANOS) {
+                    stickSprintLatched = true;
+                    sawNeutralSinceFirstPush = false;
+                    firstForwardPushNanos = 0L;
+                } else {
+                    firstForwardPushNanos = now;
+                    sawNeutralSinceFirstPush = false;
+                }
+            }
+            if (forwardReleased) {
+                if (firstForwardPushNanos != 0L) {
+                    sawNeutralSinceFirstPush = true;
+                }
+                stickSprintLatched = false;
+            }
+            if (ly >= -MOVE_DEADZONE) {
+                stickSprintLatched = false;
+            }
+            prevForwardPush = forwardPush;
+
             if (moveActive) {
                 opts.keyUp.setDown(ly < -MOVE_DEADZONE);
                 opts.keyDown.setDown(ly > MOVE_DEADZONE);
                 opts.keyLeft.setDown(lx < -MOVE_DEADZONE);
                 opts.keyRight.setDown(lx > MOVE_DEADZONE);
-                if (ly < SPRINT_FORWARD_THRESHOLD) {
-                    forwardHoldTicks++;
-                } else if (ly > SPRINT_RELEASE_THRESHOLD) {
-                    forwardHoldTicks = 0;
-                }
-                opts.keySprint.setDown(l3 || forwardHoldTicks >= SPRINT_HOLD_TICKS);
+                opts.keySprint.setDown(l3 || stickSprintLatched);
                 controllerOwnedMove = true;
             } else {
-                forwardHoldTicks = 0;
-                releaseMovementIfOwned(opts);
+                if (controllerOwnedMove) {
+                    opts.keyUp.setDown(false);
+                    opts.keyDown.setDown(false);
+                    opts.keyLeft.setDown(false);
+                    opts.keyRight.setDown(false);
+                    controllerOwnedMove = false;
+                }
                 opts.keySprint.setDown(l3);
             }
 
@@ -339,12 +369,12 @@ public final class FPixelControllerManager {
             if (dpadDown && !prevDpadDown) {
                 clickMapping(opts.keyDrop);
             }
-            // DPAD-LEFT / Back (View) -> Open FPixel World Map
-            if ((dpadLeft && !prevDpadLeft) || (back && !prevBack)) {
+            // Back (View / Menu-left) -> Open FPixel World Map
+            if (back && !prevBack) {
                 nl.fpixel.loader.map.FPixelWorldMapManager.openMapScreen(mc);
             }
-            // R3 (Right Stick Click) -> Toggle FPixel optical zoom (fpixel-zoom)
-            if (r3 && !prevR3) {
+            // DPAD-LEFT (Arrow Left) -> Toggle FPixel optical zoom (fpixel-zoom)
+            if (dpadLeft && !prevDpadLeft) {
                 FPixelZoomManager.toggleControllerZoom();
             }
             // DPAD-RIGHT -> Chat
@@ -453,6 +483,10 @@ public final class FPixelControllerManager {
     }
 
     private static void releaseMovementIfOwned(Options opts) {
+        prevForwardPush = false;
+        sawNeutralSinceFirstPush = false;
+        firstForwardPushNanos = 0L;
+        stickSprintLatched = false;
         if (!controllerOwnedMove || opts == null) {
             return;
         }
@@ -461,7 +495,6 @@ public final class FPixelControllerManager {
         opts.keyLeft.setDown(false);
         opts.keyRight.setDown(false);
         opts.keySprint.setDown(false);
-        forwardHoldTicks = 0;
         controllerOwnedMove = false;
     }
 
