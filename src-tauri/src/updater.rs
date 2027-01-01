@@ -365,10 +365,120 @@ open -n "$TARGET_APP"
     }
 }
 
+fn client_packages_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
+    Ok(app_data_dir
+        .join("minecraft")
+        .join("instances")
+        .join("fpixel-v3")
+        .join("fpixel-data")
+        .join("client-packages.properties"))
+}
+
+fn validate_client_package_id(raw: &str) -> Result<String, String> {
+    let id = raw.trim().to_ascii_lowercase();
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(format!("Invalid client package id: '{raw}'"));
+    }
+    Ok(id)
+}
+
+fn parse_client_packages_props(content: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+            continue;
+        }
+        let Some((key, val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if val.trim().eq_ignore_ascii_case("true") {
+            let k = key.trim().to_ascii_lowercase();
+            if !k.is_empty() && !ids.contains(&k) {
+                ids.push(k);
+            }
+        }
+    }
+    ids.sort();
+    ids
+}
+
+fn update_client_packages_props(content: &str, package_id: &str, installed: bool) -> String {
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim().to_ascii_lowercase();
+            if key != package_id && !key.is_empty() {
+                entries.push((key, v.trim().to_string()));
+            }
+        }
+    }
+    if installed {
+        entries.push((package_id.to_string(), "true".to_string()));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut out = String::from("# FPixel v3 client package settings\n");
+    for (k, v) in entries {
+        out.push_str(&format!("{k}={v}\n"));
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn list_client_packages(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let path = client_packages_path(&app)?;
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let content = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|e| format!("Failed to read client packages config: {e}"))?;
+    Ok(parse_client_packages_props(&content))
+}
+
+#[tauri::command]
+pub async fn set_client_package_installed(
+    app: tauri::AppHandle,
+    package_id: String,
+    installed: bool,
+) -> Result<Vec<String>, String> {
+    let clean_id = validate_client_package_id(&package_id)?;
+    let path = client_packages_path(&app)?;
+    let existing = if path.is_file() {
+        tokio::fs::read_to_string(&path).await.unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let next = update_client_packages_props(&existing, &clean_id, installed);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Failed to create fpixel-data directory: {e}"))?;
+    }
+    tokio::fs::write(&path, &next)
+        .await
+        .map_err(|e| format!("Failed to write client packages config: {e}"))?;
+    Ok(parse_client_packages_props(&next))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_runtime_channel, sanitize_asset_name, sha256_hex, validate_release_download_url,
+        normalize_runtime_channel, parse_client_packages_props, sanitize_asset_name, sha256_hex,
+        update_client_packages_props, validate_client_package_id, validate_release_download_url,
     };
 
     #[test]
@@ -417,5 +527,25 @@ mod tests {
         assert!(sanitize_asset_name("sub/evil.dmg").is_err());
         assert!(sanitize_asset_name("bad;name.dmg").is_err());
         assert!(sanitize_asset_name("").is_err());
+    }
+
+    #[test]
+    fn manages_client_packages_properties() {
+        assert_eq!(validate_client_package_id("FPixel-Minimap").unwrap(), "fpixel-minimap");
+        assert!(validate_client_package_id("../bad").is_err());
+        assert!(validate_client_package_id("bad=val").is_err());
+
+        let empty = "";
+        let added = update_client_packages_props(empty, "fpixel-minimap", true);
+        assert_eq!(parse_client_packages_props(&added), vec!["fpixel-minimap"]);
+
+        let both = update_client_packages_props(&added, "fpixel-other", true);
+        assert_eq!(
+            parse_client_packages_props(&both),
+            vec!["fpixel-minimap", "fpixel-other"]
+        );
+
+        let removed = update_client_packages_props(&both, "fpixel-minimap", false);
+        assert_eq!(parse_client_packages_props(&removed), vec!["fpixel-other"]);
     }
 }

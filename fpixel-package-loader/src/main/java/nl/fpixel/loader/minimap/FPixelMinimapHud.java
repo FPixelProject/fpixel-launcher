@@ -1,4 +1,4 @@
-package nl.fpixel.loader.map;
+package nl.fpixel.loader.minimap;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -7,9 +7,9 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Properties;
 import net.minecraft.client.Minecraft;
@@ -17,16 +17,16 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.Identifier;
-import nl.fpixel.loader.FPixelClientRuntime;
 import nl.fpixel.loader.FPixelContainerScreen;
+import nl.fpixel.loader.map.FPixelWorldMapManager;
 import nl.fpixel.loader.waypoints.FPixelWaypointManager;
 import nl.fpixel.loader.waypoints.FPixelWaypointManager.Waypoint;
 
 /**
- * Circular top-left Minimap HUD package (fpixel-minimap).
- * Reuses FPixelWorldMapManager's explored terrain cache and FPixelWaypointManager's
- * per-world waypoints (with custom hex colors and initials badges clamped smoothly
- * to the circle rim when distant).
+ * Optional standalone client package: fpixel-minimap (depends on fpixel-world-map).
+ * Disabled by default; activated live whenever installed via the FPixel Launcher Packages tab,
+ * which writes `fpixel-minimap=true` into:
+ *   <gameDirectory>/fpixel-data/client-packages.properties
  */
 public final class FPixelMinimapHud {
     private static final Identifier TEX_ID = Identifier.fromNamespaceAndPath("fpixel", "minimap_circle");
@@ -38,6 +38,7 @@ public final class FPixelMinimapHud {
     private static final float CENTER_Y = MAP_Y + MAP_SIZE / 2.0f; // 54
     private static final float BLOCKS_PER_TEX_PX = 1.0f / 1.35f; // ~88 blocks diameter visible
     private static final double WAYPOINT_RIM_RADIUS = 39.0;
+    private static final long CONFIG_POLL_INTERVAL_NANOS = 2_000_000_000L; // 2s
 
     private static final int COL_VOID = 0xD8090B10;
     private static final int COL_BEZEL = 0xEE0B0E14;
@@ -49,8 +50,9 @@ public final class FPixelMinimapHud {
     private static final int COL_PILL_BG = 0xB8090B10;
     private static final int COL_PILL_BORDER = 0x663A4356;
 
-    private static boolean configLoaded = false;
-    private static boolean enabled = true;
+    private static boolean enabled = false; // Optional package: off until installed in Packages tab
+    private static long lastPollNanos = 0L;
+    private static long lastFileMtimeMillis = -1L;
 
     private static DynamicTexture texture;
     private static int lastPx = Integer.MIN_VALUE;
@@ -61,63 +63,50 @@ public final class FPixelMinimapHud {
     private FPixelMinimapHud() {}
 
     public static boolean isEnabled() {
-        ensureConfigLoaded();
+        refreshConfigIfDue();
         return enabled;
-    }
-
-    public static void toggleEnabled() {
-        ensureConfigLoaded();
-        enabled = !enabled;
-        saveConfig();
     }
 
     private static Path configPath(Minecraft mc) {
         return mc.gameDirectory.toPath().resolve("fpixel-data").resolve("client-packages.properties");
     }
 
-    private static void ensureConfigLoaded() {
-        if (configLoaded) {
+    private static void refreshConfigIfDue() {
+        long now = System.nanoTime();
+        if (lastPollNanos != 0L && (now - lastPollNanos) < CONFIG_POLL_INTERVAL_NANOS) {
             return;
         }
+        lastPollNanos = now;
+
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.gameDirectory == null) {
             return;
         }
-        configLoaded = true;
         Path path = configPath(mc);
         if (!Files.isRegularFile(path)) {
-            return;
-        }
-        try (InputStream in = Files.newInputStream(path)) {
-            Properties props = new Properties();
-            props.load(in);
-            String val = props.getProperty("fpixel-minimap");
-            if (val != null) {
-                enabled = Boolean.parseBoolean(val.trim());
+            if (lastFileMtimeMillis != -1L) {
+                lastFileMtimeMillis = -1L;
+                enabled = false;
             }
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static void saveConfig() {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null || mc.gameDirectory == null) {
             return;
         }
-        Path path = configPath(mc);
-        Properties props = new Properties();
         try {
-            if (Files.isRegularFile(path)) {
-                try (InputStream in = Files.newInputStream(path)) {
-                    props.load(in);
-                }
+            FileTime ft = Files.getLastModifiedTime(path);
+            long mtime = ft.toMillis();
+            if (mtime == lastFileMtimeMillis) {
+                return;
             }
-            Files.createDirectories(path.getParent());
-            props.setProperty("fpixel-minimap", Boolean.toString(enabled));
-            try (OutputStream out = Files.newOutputStream(path)) {
-                props.store(out, "FPixel v3 client package settings");
+            lastFileMtimeMillis = mtime;
+            try (InputStream in = Files.newInputStream(path)) {
+                Properties props = new Properties();
+                props.load(in);
+                String minimapVal = props.getProperty("fpixel-minimap");
+                String worldMapVal = props.getProperty("fpixel-world-map");
+                boolean worldMapAllowed = worldMapVal == null || Boolean.parseBoolean(worldMapVal.trim());
+                enabled = worldMapAllowed && minimapVal != null && Boolean.parseBoolean(minimapVal.trim());
             }
         } catch (Exception ignored) {
+            enabled = false;
         }
     }
 
@@ -268,7 +257,6 @@ public final class FPixelMinimapHud {
                 } else if (dist > 61.0f) {
                     pixels.setPixel(tx, ty, COL_BEZEL);
                 } else if (dist > 59.2f) {
-                    // Highlight top North arc in ice cyan
                     boolean northArc = dy < -40.0f && Math.abs(dx) < 28.0f;
                     pixels.setPixel(tx, ty, northArc ? COL_RIM_NORTH : COL_RIM);
                 } else {

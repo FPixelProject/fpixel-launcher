@@ -944,10 +944,62 @@ export async function onLauncherUpdateProgress(
 }
 
 export function isWorldPackage(pkg: {
-  scope?: 'world' | 'launcher' | 'runtime'
+  scope?: 'world' | 'client' | 'launcher' | 'runtime'
   type: 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
 }): boolean {
+  if (pkg.scope === 'client') return false
   return pkg.scope === 'world' || pkg.type === 'mod' || pkg.type === 'gameplay'
+}
+
+export function isClientPackage(pkg: {
+  scope?: 'world' | 'client' | 'launcher' | 'runtime'
+}): boolean {
+  return pkg.scope === 'client'
+}
+
+export function isOptionalClientPackage(pkg: {
+  scope?: 'world' | 'client' | 'launcher' | 'runtime'
+  type: 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
+}): boolean {
+  return pkg.scope === 'client' && pkg.type !== 'core'
+}
+
+const CLIENT_PACKAGES_STORAGE_KEY = 'fpixel-client-packages-v1'
+
+export async function listClientPackages(): Promise<string[]> {
+  if (isTauriRuntime()) {
+    return invoke<string[]>('list_client_packages')
+  }
+  try {
+    const raw = localStorage.getItem(CLIENT_PACKAGES_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export async function setClientPackageInstalled(
+  packageId: string,
+  installed: boolean,
+): Promise<string[]> {
+  if (isTauriRuntime()) {
+    return invoke<string[]>('set_client_package_installed', { packageId, installed })
+  }
+  const current = new Set(await listClientPackages())
+  const id = packageId.trim().toLowerCase()
+  if (installed) {
+    current.add(id)
+  } else {
+    current.delete(id)
+  }
+  const next = Array.from(current).sort()
+  try {
+    localStorage.setItem(CLIENT_PACKAGES_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    // ignore storage errors
+  }
+  return next
 }
 
 export const packagesApi = {
@@ -960,7 +1012,7 @@ export const packagesApi = {
       id: string
       name: string
       type: 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
-      scope?: 'world' | 'launcher' | 'runtime'
+      scope?: 'world' | 'client' | 'launcher' | 'runtime'
       latest: string
       target_version: string
       description: string
@@ -1003,7 +1055,7 @@ export const packagesApi = {
         id: string
         name: string
         type: 'base' | 'loader' | 'core' | 'gameplay' | 'mod'
-        scope?: 'world' | 'launcher' | 'runtime'
+        scope?: 'world' | 'client' | 'launcher' | 'runtime'
         latest: string
         target_version: string
         description: string

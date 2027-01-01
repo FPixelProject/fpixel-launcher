@@ -283,7 +283,7 @@ export type RegistryPackage = {
   id: string
   name: string
   type: RegistryPackageType
-  scope?: 'world' | 'launcher' | 'runtime'
+  scope?: 'world' | 'client' | 'launcher' | 'runtime'
   latest: string
   target_version: string
   description: string

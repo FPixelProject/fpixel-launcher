@@ -39,7 +39,7 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
     private static final String HOOKS_OWNER = "nl/fpixel/loader/FPixelClientHooks";
     private static final String CONTROLLER_OWNER = "nl/fpixel/loader/FPixelControllerManager";
     private static final String MOB_ANIM_OWNER = "nl/fpixel/loader/FPixelMobAnimations";
-    private static final String MINIMAP_OWNER = "nl/fpixel/loader/map/FPixelMinimapHud";
+    private static final String MINIMAP_OWNER = "nl/fpixel/loader/minimap/FPixelMinimapHud";
     private static final String ZOOM_OWNER = "nl/fpixel/loader/FPixelZoomManager";
 
     @Override

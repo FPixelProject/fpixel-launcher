@@ -4,8 +4,12 @@ import {
   findMatchingReleaseAsset,
   getSavedUpdateChannel,
   installLauncherUpdate,
+  isClientPackage,
+  isOptionalClientPackage,
   isWorldPackage,
+  listClientPackages,
   packagesApi,
+  setClientPackageInstalled,
   setSavedUpdateChannel,
   syncRuntimePackages,
   UPDATE_CHANNELS,
@@ -27,8 +31,8 @@ function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
-type PackageFilter = 'All' | 'world' | RegistryPackageType
-const filters: ReadonlyArray<PackageFilter> = ['All', 'world', 'base', 'loader', 'core', 'gameplay', 'mod']
+type PackageFilter = 'All' | 'client' | 'world' | RegistryPackageType
+const filters: ReadonlyArray<PackageFilter> = ['All', 'client', 'world', 'base', 'loader', 'core', 'gameplay', 'mod']
 
 const typeTone: Record<RegistryPackageType, string> = {
   base: 'text-gold',
@@ -60,6 +64,7 @@ export function Packages({
   const [selectedId, setSelectedId] = useState('')
   const [updatedAt, setUpdatedAt] = useState('')
   const [busyPkgId, setBusyPkgId] = useState('')
+  const [installedClientIds, setInstalledClientIds] = useState<string[]>([])
   const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() => getSavedUpdateChannel())
   const [updateResult, setUpdateResult] = useState<ReleaseCheckResult | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -131,7 +136,44 @@ export function Packages({
 
   useEffect(() => {
     void loadRegistry()
+    void listClientPackages()
+      .then((ids) => setInstalledClientIds(ids))
+      .catch(() => setInstalledClientIds([]))
   }, [loadRegistry])
+
+  const toggleClientPackage = useCallback(
+    async (pkg: RegistryPackage, install: boolean) => {
+      setBusyPkgId(pkg.id)
+      try {
+        if (install) {
+          const missing = pkg.dependencies.filter((dep) => {
+            const depPkg = packages.find((p) => p.id === dep)
+            if (!depPkg) return true
+            if (isOptionalClientPackage(depPkg)) {
+              return !installedClientIds.includes(depPkg.id)
+            }
+            return false
+          })
+          if (missing.length > 0) {
+            notify(`Install required dependency first: ${missing.join(', ')}`)
+            return
+          }
+        }
+        const next = await setClientPackageInstalled(pkg.id, install)
+        setInstalledClientIds(next)
+        notify(
+          install
+            ? `Installed ${pkg.name} (active live in-game within 2s).`
+            : `Uninstalled ${pkg.name}.`,
+        )
+      } catch (err) {
+        notify(err instanceof Error ? err.message : `Failed to update ${pkg.name}.`)
+      } finally {
+        setBusyPkgId('')
+      }
+    },
+    [packages, installedClientIds, notify],
+  )
 
   if (!registryUrl) {
     return (
@@ -155,9 +197,11 @@ export function Packages({
     const matchesFilter =
       filter === 'All'
         ? true
-        : filter === 'world'
-          ? isWorldPackage(p)
-          : p.type === filter
+        : filter === 'client'
+          ? isClientPackage(p)
+          : filter === 'world'
+            ? isWorldPackage(p)
+            : p.type === filter
     const matchesQuery =
       !normalizedQuery ||
       `${p.id} ${p.name} ${p.author} ${p.description} ${p.type}`.toLowerCase().includes(normalizedQuery)
@@ -165,6 +209,7 @@ export function Packages({
   })
   const selected = visible.find((p) => p.id === selectedId) ?? visible[0] ?? null
   const targetInstalledSet = new Set(targetWorld?.packages ?? [])
+  const clientInstalledSet = new Set(installedClientIds)
 
   return (
     <section aria-label="Package manager" className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
@@ -354,6 +399,11 @@ export function Packages({
               <ul className="grid gap-1.5">
                 {visible.map((p) => {
                   const isSelected = selected?.id === p.id
+                  const clientScoped = isClientPackage(p)
+                  const optionalClient = isOptionalClientPackage(p)
+                  const isClientInstalled = optionalClient
+                    ? clientInstalledSet.has(p.id)
+                    : clientScoped
                   const worldScoped = isWorldPackage(p)
                   const isInstalledInTarget = targetInstalledSet.has(p.id)
                   return (
@@ -376,6 +426,16 @@ export function Packages({
                             <span className={`font-mono text-[11px] font-bold uppercase ${typeTone[p.type]}`}>
                               {p.type}
                             </span>
+                            {clientScoped && (
+                              <span className="border border-[#6d4e9e] bg-[#241938] px-1 py-0.5 font-mono text-[9px] font-bold text-[#d6b8ff] uppercase">
+                                Client
+                              </span>
+                            )}
+                            {clientScoped && (optionalClient ? isClientInstalled : true) && (
+                              <span className="border border-[#2f6f55] bg-[#132b22] px-1 py-0.5 font-mono text-[9px] font-bold text-online uppercase">
+                                {optionalClient ? 'Installed' : 'Built-in'}
+                              </span>
+                            )}
                             {worldScoped && (
                               <span className="border border-[#38627a] bg-[#0d2533] px-1 py-0.5 font-mono text-[9px] font-bold text-ice uppercase">
                                 World
@@ -390,6 +450,16 @@ export function Packages({
                         <div className="flex shrink-0 flex-col items-end gap-1.5 text-right font-mono text-xs">
                           <div className="text-ice">v{p.latest}</div>
                           <div className="text-muted">MC {p.target_version}</div>
+                          {optionalClient && (
+                            <button
+                              type="button"
+                              className={`${isClientInstalled ? button : primary} min-h-7! px-2! text-[11px]`}
+                              disabled={busyPkgId === p.id}
+                              onClick={() => void toggleClientPackage(p, !isClientInstalled)}
+                            >
+                              {isClientInstalled ? 'Uninstall' : 'Install'}
+                            </button>
+                          )}
                           {targetWorld && onToggleWorldPackage && worldScoped && (
                             <button
                               type="button"
@@ -467,6 +537,21 @@ export function Packages({
                   </>
                 )}
               </dl>
+
+              {isOptionalClientPackage(selected) && (
+                <button
+                  type="button"
+                  className={clientInstalledSet.has(selected.id) ? button : primary}
+                  disabled={busyPkgId === selected.id}
+                  onClick={() =>
+                    void toggleClientPackage(selected, !clientInstalledSet.has(selected.id))
+                  }
+                >
+                  {clientInstalledSet.has(selected.id)
+                    ? `Uninstall ${selected.name}`
+                    : `Install ${selected.name}`}
+                </button>
+              )}
 
               {targetWorld && onToggleWorldPackage && isWorldPackage(selected) && (
                 <button
