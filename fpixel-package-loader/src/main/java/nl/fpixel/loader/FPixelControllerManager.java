@@ -343,6 +343,10 @@ public final class FPixelControllerManager {
             if ((dpadLeft && !prevDpadLeft) || (back && !prevBack)) {
                 nl.fpixel.loader.map.FPixelWorldMapManager.openMapScreen(mc);
             }
+            // R3 (Right Stick Click) -> Toggle FPixel optical zoom (fpixel-zoom)
+            if (r3 && !prevR3) {
+                FPixelZoomManager.toggleControllerZoom();
+            }
             // DPAD-RIGHT -> Chat
             if (dpadRight && !prevDpadRight) {
                 clickMapping(opts.keyChat);
@@ -426,8 +430,9 @@ public final class FPixelControllerManager {
             float rx = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_RIGHTX);
             float ry = readAxis(SDLGamepad.SDL_GAMEPAD_AXIS_RIGHTY);
             if (Math.abs(rx) > LOOK_DEADZONE || Math.abs(ry) > LOOK_DEADZONE) {
-                double dx = applyCurve(rx, LOOK_DEADZONE) * LOOK_SPEED_DEG_PER_SEC * dt;
-                double dy = applyCurve(ry, LOOK_DEADZONE) * LOOK_SPEED_DEG_PER_SEC * dt;
+                double sens = FPixelZoomManager.getSensitivityMultiplier();
+                double dx = applyCurve(rx, LOOK_DEADZONE) * LOOK_SPEED_DEG_PER_SEC * dt * sens;
+                double dy = applyCurve(ry, LOOK_DEADZONE) * LOOK_SPEED_DEG_PER_SEC * dt * sens;
                 mc.player.turn(dx * 6.5, dy * 6.5);
                 FPixelClientRuntime.setInputMode(detectedFamily);
             }

@@ -367,6 +367,11 @@ public final class FPixelClientHooks {
     public static void onClientTick(Minecraft mc) {
         FPixelControllerManager.onClientTick(mc);
         try {
+            FPixelZoomManager.onClientTick(mc);
+        } catch (Throwable t) {
+            System.err.println("[FPixelZoom] tick error: " + t.getMessage());
+        }
+        try {
             nl.fpixel.loader.map.FPixelWorldMapManager.onClientTick(mc);
         } catch (Throwable t) {
             System.err.println("[FPixelWorldMap] tick error: " + t.getMessage());

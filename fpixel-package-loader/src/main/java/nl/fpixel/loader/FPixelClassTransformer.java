@@ -33,8 +33,13 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
     private static final String TARGET_CLIENT_PACKET_LISTENER = "net/minecraft/client/multiplayer/ClientPacketListener";
     private static final String TARGET_MODEL_FEATURE_RENDERER = "net/minecraft/client/renderer/feature/ModelFeatureRenderer";
     private static final String TARGET_LIVING_ENTITY_RENDERER = "net/minecraft/client/renderer/entity/LivingEntityRenderer";
+    private static final String TARGET_HUD = "net/minecraft/client/gui/Hud";
+    private static final String TARGET_CAMERA = "net/minecraft/client/Camera";
+    private static final String TARGET_MOUSE_HANDLER = "net/minecraft/client/MouseHandler";
     private static final String HOOKS_OWNER = "nl/fpixel/loader/FPixelClientHooks";
     private static final String MOB_ANIM_OWNER = "nl/fpixel/loader/FPixelMobAnimations";
+    private static final String MINIMAP_OWNER = "nl/fpixel/loader/map/FPixelMinimapHud";
+    private static final String ZOOM_OWNER = "nl/fpixel/loader/FPixelZoomManager";
 
     @Override
     public byte[] transform(
@@ -79,6 +84,15 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
         }
         if (TARGET_LIVING_ENTITY_RENDERER.equals(className)) {
             return transformLivingEntityRenderer(classfileBuffer);
+        }
+        if (TARGET_HUD.equals(className)) {
+            return transformHud(classfileBuffer);
+        }
+        if (TARGET_CAMERA.equals(className)) {
+            return transformCamera(classfileBuffer);
+        }
+        if (TARGET_MOUSE_HANDLER.equals(className)) {
+            return transformMouseHandler(classfileBuffer);
         }
         return null;
     }
@@ -550,6 +564,136 @@ public final class FPixelClassTransformer implements ClassFileTransformer {
                                     false
                                 );
                             }
+                        }
+                    };
+                }
+                return mv;
+            }
+        };
+        reader.accept(visitor, 0);
+        return writer.toByteArray();
+    }
+
+    static byte[] transformHud(byte[] bytecode) {
+        ClassReader reader = new ClassReader(bytecode);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ("extractRenderState".equals(name)
+                    && "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitMethodInsn(int opcode, String owner, String mName, String mDesc, boolean isInterface) {
+                            super.visitMethodInsn(opcode, owner, mName, mDesc, isInterface);
+                            if (opcode == Opcodes.INVOKEVIRTUAL
+                                && TARGET_HUD.equals(owner)
+                                && "extractBossOverlay".equals(mName)
+                                && "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V".equals(mDesc)) {
+                                super.visitVarInsn(Opcodes.ALOAD, 1);
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    MINIMAP_OWNER,
+                                    "render",
+                                    "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",
+                                    false
+                                );
+                                super.visitVarInsn(Opcodes.ALOAD, 1);
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    ZOOM_OWNER,
+                                    "renderHudOverlay",
+                                    "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",
+                                    false
+                                );
+                            }
+                        }
+                    };
+                }
+                return mv;
+            }
+        };
+        reader.accept(visitor, 0);
+        return writer.toByteArray();
+    }
+
+    static byte[] transformCamera(byte[] bytecode) {
+        ClassReader reader = new ClassReader(bytecode);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ("calculateFov".equals(name) && "(F)F".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitMethodInsn(int opcode, String owner, String mName, String mDesc, boolean isInterface) {
+                            super.visitMethodInsn(opcode, owner, mName, mDesc, isInterface);
+                            if (opcode == Opcodes.INVOKEVIRTUAL
+                                && TARGET_CAMERA.equals(owner)
+                                && "modifyFovBasedOnDeathOrFluid".equals(mName)
+                                && "(FF)F".equals(mDesc)) {
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    ZOOM_OWNER,
+                                    "modifyFov",
+                                    "(F)F",
+                                    false
+                                );
+                            }
+                        }
+                    };
+                }
+                return mv;
+            }
+        };
+        reader.accept(visitor, 0);
+        return writer.toByteArray();
+    }
+
+    static byte[] transformMouseHandler(byte[] bytecode) {
+        ClassReader reader = new ClassReader(bytecode);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ("turnPlayer".equals(name) && "(D)V".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitVarInsn(int opcode, int varIndex) {
+                            if (opcode == Opcodes.DSTORE && varIndex == 11) {
+                                super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    ZOOM_OWNER,
+                                    "scaleSensitivity",
+                                    "(D)D",
+                                    false
+                                );
+                            }
+                            super.visitVarInsn(opcode, varIndex);
+                        }
+                    };
+                }
+                if ("onScroll".equals(name) && "(JDD)V".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            org.objectweb.asm.Label continueVanilla = new org.objectweb.asm.Label();
+                            super.visitVarInsn(Opcodes.DLOAD, 5);
+                            super.visitMethodInsn(
+                                Opcodes.INVOKESTATIC,
+                                ZOOM_OWNER,
+                                "tryConsumeScroll",
+                                "(D)Z",
+                                false
+                            );
+                            super.visitJumpInsn(Opcodes.IFEQ, continueVanilla);
+                            super.visitInsn(Opcodes.RETURN);
+                            super.visitLabel(continueVanilla);
+                            super.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
                         }
                     };
                 }

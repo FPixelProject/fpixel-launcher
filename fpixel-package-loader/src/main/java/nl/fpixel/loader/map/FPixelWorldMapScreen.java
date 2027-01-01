@@ -620,6 +620,13 @@ public class FPixelWorldMapScreen extends Screen {
                 drawerSelectedIndex = 0;
             });
 
+        boolean mmOn = FPixelMinimapHud.isEnabled();
+        String mmLabel = mmOn ? "Minimap: ON" : "Minimap: OFF";
+        int mmW = font.width(mmLabel) + 14;
+        int mmX = wpX + wpW + 6;
+        drawPillButton(gui, font, baseClickRects, mmX, 10, mmW, 18, mmLabel,
+            mmOn ? COL_GREEN : COL_MUTED, mouseX, mouseY, FPixelMinimapHud::toggleEnabled);
+
         // Top-Center: crisp Xaero-style X / Y / Z + subtle Biome label
         int aimX = (ctrl && !sidebarOpen) ? (int) Math.floor(viewCenterX) : screenToWorldX(mouseX);
         int aimZ = (ctrl && !sidebarOpen) ? (int) Math.floor(viewCenterZ) : screenToWorldZ(mouseY);
@@ -632,7 +639,7 @@ public class FPixelWorldMapScreen extends Screen {
         int cW = Math.max(font.width(coordText), font.width(biome)) + 18;
         int cH = biome.isEmpty() ? 18 : 28;
         int cX = (this.width - cW) / 2;
-        if (cX > wpX + wpW + 6 && cX + cW < this.width - 42) {
+        if (cX > mmX + mmW + 6 && cX + cW < this.width - 42) {
             gui.fill(cX, 10, cX + cW, 10 + cH, COL_PILL_BG);
             FPixelContainerScreen.drawOutline(gui, cX, 10, cW, cH, COL_PILL_BORDER);
             gui.text(font, coordText, cX + (cW - font.width(coordText)) / 2, 15, COL_TEXT, false);
