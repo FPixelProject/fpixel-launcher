@@ -2,6 +2,11 @@ package nl.fpixel.loader.map;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.textures.AddressMode;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuSampler;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -14,7 +19,6 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -1066,6 +1070,15 @@ public class FPixelWorldMapScreen extends Screen {
         int minRz = Math.floorDiv(minWz, regBlocks);
         int maxRz = Math.floorDiv(maxWz, regBlocks);
 
+        // Crisp NEAREST magnification sampler (CLAMP_TO_EDGE) so zooming in stays pixel-sharp
+        GpuSampler mapSampler = RenderSystem.getSamplerCache().getSampler(
+            AddressMode.CLAMP_TO_EDGE,
+            AddressMode.CLAMP_TO_EDGE,
+            z < 1.0 ? FilterMode.LINEAR : FilterMode.NEAREST,
+            FilterMode.NEAREST,
+            false
+        );
+
         // GPU-cached 256x256 region tiles: zero CPU pixel loops while panning or zooming
         for (int rz = minRz; rz <= maxRz; rz++) {
             for (int rx = minRx; rx <= maxRx; rx++) {
@@ -1096,20 +1109,10 @@ public class FPixelWorldMapScreen extends Screen {
                 int dw = sx1 - sx0;
                 int dh = sz1 - sz0;
                 if (dw > 0 && dh > 0) {
-                    gui.blit(
-                        RenderPipelines.GUI_TEXTURED,
-                        tile.texId,
-                        sx0,
-                        sz0,
-                        0.0f,
-                        0.0f,
-                        dw,
-                        dh,
-                        regBlocks,
-                        regBlocks,
-                        regBlocks,
-                        regBlocks
-                    );
+                    GpuTextureView view = tile.texture.getTextureView();
+                    if (view != null) {
+                        gui.blit(view, mapSampler, sx0, sz0, sx1, sz1, 0.0f, 1.0f, 0.0f, 1.0f);
+                    }
                 }
             }
         }
