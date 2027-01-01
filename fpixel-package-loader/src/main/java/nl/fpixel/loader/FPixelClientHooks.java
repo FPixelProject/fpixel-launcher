@@ -13,6 +13,7 @@ import net.minecraft.client.gui.components.toasts.Toast;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractFurnaceScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractRecipeBookScreen;
 import net.minecraft.client.gui.screens.inventory.ContainerScreen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
@@ -20,8 +21,12 @@ import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.gui.screens.inventory.ShulkerBoxScreen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import net.minecraft.world.inventory.Slot;
 
 /**
@@ -45,6 +50,8 @@ public final class FPixelClientHooks {
     private static Field rbHeightField;
     private static Field rbXOffsetField;
     private static Field rbWidthTooNarrowField;
+    private static Field furnaceLitSpriteField;
+    private static Field furnaceBurnSpriteField;
 
     private FPixelClientHooks() {}
 
@@ -222,6 +229,75 @@ public final class FPixelClientHooks {
                 );
                 gui.fill(sx + 1, sy + 1, sx + 17, sy + 2, isHovered ? 0x4457C7FF : 0xFF07080C);
             }
+
+            if (screen instanceof AbstractFurnaceScreen<?> furnaceScreen) {
+                renderFurnaceProgress(furnaceScreen, gui);
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+
+    /**
+     * Re-draws the unlit flame/arrow tracks and live animated litProgress/burnProgress
+     * sprites above our opaque dark-mode workstation card for Furnace, Blast Furnace,
+     * and Smoker screens.
+     */
+    private static void renderFurnaceProgress(AbstractFurnaceScreen<?> screen, GuiGraphicsExtractor gui) {
+        try {
+            ensureFurnaceFields();
+            Identifier litSprite = (Identifier) furnaceLitSpriteField.get(screen);
+            Identifier burnSprite = (Identifier) furnaceBurnSpriteField.get(screen);
+
+            int trackCol = 0xFF282F3D;
+            // Subtle unlit flame track at (56, 36), 14x14
+            int fx = 56;
+            int fy = 36;
+            gui.fill(fx + 5, fy + 1, fx + 9, fy + 4, trackCol);
+            gui.fill(fx + 3, fy + 4, fx + 11, fy + 8, trackCol);
+            gui.fill(fx + 1, fy + 7, fx + 13, fy + 13, trackCol);
+
+            // Subtle unlit right-pointing arrow track at (79, 34), 24x16
+            int ax = 79;
+            int ay = 34;
+            gui.fill(ax, ay + 6, ax + 16, ay + 10, trackCol);
+            gui.fill(ax + 16, ay + 2, ax + 18, ay + 14, trackCol);
+            gui.fill(ax + 18, ay + 4, ax + 20, ay + 12, trackCol);
+            gui.fill(ax + 20, ay + 6, ax + 22, ay + 10, trackCol);
+            gui.fill(ax + 22, ay + 7, ax + 24, ay + 9, trackCol);
+
+            AbstractFurnaceMenu menu = screen.getMenu();
+            if (menu.isLit() && litSprite != null) {
+                int litH = Math.max(1, Math.min(14, Mth.ceil(menu.getLitProgress() * 13.0f) + 1));
+                gui.blitSprite(
+                    RenderPipelines.GUI_TEXTURED,
+                    litSprite,
+                    14,
+                    14,
+                    0,
+                    14 - litH,
+                    fx,
+                    fy + 14 - litH,
+                    14,
+                    litH
+                );
+            }
+            if (burnSprite != null) {
+                int burnW = Math.max(0, Math.min(24, Mth.ceil(menu.getBurnProgress() * 24.0f)));
+                if (burnW > 0) {
+                    gui.blitSprite(
+                        RenderPipelines.GUI_TEXTURED,
+                        burnSprite,
+                        24,
+                        16,
+                        0,
+                        0,
+                        ax,
+                        ay,
+                        burnW,
+                        16
+                    );
+                }
+            }
         } catch (ReflectiveOperationException ignored) {
         }
     }
@@ -383,5 +459,17 @@ public final class FPixelClientHooks {
         rbHeightField = h;
         rbXOffsetField = xo;
         rbWidthTooNarrowField = wn;
+    }
+
+    private static synchronized void ensureFurnaceFields() throws ReflectiveOperationException {
+        if (furnaceLitSpriteField != null) {
+            return;
+        }
+        Field lit = AbstractFurnaceScreen.class.getDeclaredField("litProgressSprite");
+        Field burn = AbstractFurnaceScreen.class.getDeclaredField("burnProgressSprite");
+        lit.setAccessible(true);
+        burn.setAccessible(true);
+        furnaceLitSpriteField = lit;
+        furnaceBurnSpriteField = burn;
     }
 }
